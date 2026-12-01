@@ -1,0 +1,107 @@
+---
+title: "Introduction"
+description: "AI-VAPT: Autonomous Multi-Agent Cybersecurity Assessment Platform"
+---
+
+AI-VAPT is an autonomous multi-agent penetration testing platform that dynamically analyzes target applications, identifies real security vulnerabilities, and validates them with reproducible proof-of-concepts. Built with adaptive triage and bounded execution pivoting, AI-VAPT eliminates false positives through concrete dynamic exploit verification.
+
+<Frame>
+  <img src="/images/screenshot.png" alt="AI-VAPT Demo" />
+</Frame>
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Install and run your first assessment in minutes.
+  </Card>
+  <Card title="CLI Reference" icon="terminal" href="/usage/cli">
+    Learn all command-line options.
+  </Card>
+  <Card title="Tools" icon="wrench" href="/tools/overview">
+    Explore the security testing toolkit.
+  </Card>
+  <Card title="GitHub Actions" icon="github" href="/integrations/github-actions">
+    Integrate into your CI/CD pipeline.
+  </Card>
+</CardGroup>
+
+## Use Cases
+
+- **Application Security Testing** — Detect and validate critical vulnerabilities in your applications
+- **Rapid Penetration Testing** — Get penetration tests done in hours, not weeks
+- **Bug Bounty Automation** — Automate research and generate PoCs for faster reporting
+- **CI/CD Integration** — Block vulnerabilities before they reach production
+
+## Key Capabilities
+
+- **Full hacker toolkit** — Browser automation, HTTP proxy, terminal, Python runtime
+- **Real validation** — PoCs, not false positives
+- **Multi-agent orchestration** — Specialized agents collaborate on complex targets
+- **Developer-first CLI** — Interactive TUI or headless mode for automation
+
+## Security Tools
+
+AI-VAPT agents come equipped with a comprehensive toolkit:
+
+| Tool | Purpose |
+|------|---------|
+| HTTP Proxy | Full request/response manipulation and analysis |
+| Browser Automation | Multi-tab browser for XSS, CSRF, auth flow testing |
+| Terminal | Interactive shells for command execution |
+| Python Runtime | Custom exploit development and validation |
+| Reconnaissance | Automated OSINT and attack surface mapping |
+| Code Analysis | Static and dynamic analysis capabilities |
+
+## Vulnerability Coverage
+
+| Category | Examples |
+|----------|----------|
+| Access Control | IDOR, privilege escalation, auth bypass |
+| Injection | SQL, NoSQL, command injection |
+| Server-Side | SSRF, XXE, deserialization |
+| Client-Side | XSS, prototype pollution, DOM vulnerabilities |
+| Business Logic | Race conditions, workflow manipulation |
+| Authentication | JWT vulnerabilities, session management |
+| Infrastructure | Misconfigurations, exposed services |
+
+## Multi-Agent Architecture
+
+AI-VAPT uses a graph of specialized agents for comprehensive security testing:
+
+- **Distributed Workflows** — Specialized agents for different attacks and assets
+- **Scalable Testing** — Parallel execution for fast comprehensive coverage
+- **Dynamic Coordination** — Agents collaborate and share discoveries
+
+## Quick Example
+
+<CodeGroup>
+```bash Cloud-Hosted / Custom OpenAI-Compatible
+# Configure
+export AI_VAPT_LLM="cloud_hosted/kaggle-model"
+export OPENAI_BASE_URL="http://127.0.0.1:8000/v1"
+export LLM_API_KEY="your-api-key"
+
+# Scan
+ai-vapt --target ./your-app
+```
+
+```bash OpenRouter
+# Configure
+export AI_VAPT_LLM="openrouter/z-ai/glm-5.3"
+export LLM_API_KEY="your-api-key"
+
+# Scan
+ai-vapt --target ./your-app
+```
+</CodeGroup>
+
+## Community & Source
+
+<CardGroup cols={1}>
+  <Card title="GitHub" icon="github" href="https://github.com/Vinit-Solanki16/ai_vapt_framework">
+    Explore the codebase, track issues, and contribute.
+  </Card>
+</CardGroup>
+
+<Warning>
+Only test applications you own or have explicit permission to test.
+</Warning>

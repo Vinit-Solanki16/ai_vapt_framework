@@ -1,0 +1,75 @@
+---
+title: "GitHub Actions"
+description: "Run AI-VAPT security assessments on every pull request"
+---
+
+Integrate AI-VAPT into your GitHub workflow to catch vulnerabilities before they reach production.
+
+## Basic Workflow
+
+```yaml .github/workflows/security.yml
+name: Security Assessment
+
+on:
+  pull_request:
+
+jobs:
+  ai-vapt-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install AI-VAPT
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Run Security Assessment
+        env:
+          AI_VAPT_LLM: ${{ secrets.AI_VAPT_LLM }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: ai-vapt -n -t ./ --scan-mode quick
+```
+
+## Required Secrets
+
+Add these secrets to your repository:
+
+| Secret | Description |
+|--------|-------------|
+| `AI_VAPT_LLM` (or `STRIX_LLM`) | Model identifier (e.g., `cloud_hosted/kaggle-model` or `openrouter/z-ai/glm-5.3`) |
+| `LLM_API_KEY` | API key for your LLM provider |
+
+## Exit Codes
+
+The workflow fails when vulnerabilities are found:
+
+| Code | Result |
+|------|--------|
+| 0 | Pass — No vulnerabilities (with `--fail-on`, none at or above the threshold) |
+| 2 | Fail — Vulnerabilities found |
+
+Add `--fail-on high` (or `critical`, `medium`, `low`) to fail only on findings at or above that severity. Lower findings still appear in the report, so a passing run is not necessarily finding-free.
+
+## Scan Modes for CI
+
+| Mode | Duration | Use Case |
+|------|----------|----------|
+| `quick` | Minutes | Every PR |
+| `standard` | ~30 min | Nightly builds |
+| `deep` | 1-4 hours | Release candidates |
+
+<Tip>
+Use `quick` mode for PRs to keep feedback fast. Schedule `deep` scans nightly.
+</Tip>
+
+<Note>
+For pull_request workflows, Strix automatically uses changed-files diff-scope in CI/headless runs. If diff resolution fails, ensure full history is fetched (`fetch-depth: 0`) or set `--diff-base`.
+</Note>
