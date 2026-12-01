@@ -11,7 +11,7 @@ Autonomous AI security agents that discover, investigate, and validate applicati
 [![CI](https://github.com/Vinit-Solanki16/ai_vapt_framework/actions/workflows/ci.yml/badge.svg)](https://github.com/Vinit-Solanki16/ai_vapt_framework/actions/workflows/ci.yml)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/Python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://github.com/Vinit-Solanki16/ai_vapt_framework)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-green.svg)](LICENSE)
-[![Release: v1.7.0 RC1](https://img.shields.io/badge/Release-v1.7.0%20RC1-orange.svg)](CHANGELOG.md)
+[![Release: v1.7.1](https://img.shields.io/badge/Release-v1.7.1-orange.svg)](CHANGELOG.md)
 
 </div>
 
@@ -31,7 +31,8 @@ Unlike traditional static vulnerability scanners that produce excessive noise an
 * **GAP-1 Exploit Triage:** Dynamic vulnerability candidate prioritization and quality triage that prevents unverified reconnaissance observations from being promoted to confirmed vulnerabilities.
 * **GAP-2 Adaptive Pivoting:** Bounded failure tracking ($k \le 2$ default, configurable) that detects unproductive, blocked, or timed-out attack vectors and pivots execution toward promising alternative paths.
 * **Headless Attack Surface Profiling:** Built-in web crawler, active parameter fuzzer, and software composition analysis (SCA) to discover hidden endpoints, form vectors, and vulnerable third-party components.
-* **Fail-Closed Scope Guard:** Enforces strict boundary validation preventing unintended assessment against cloud metadata endpoints (`169.254.169.254`), non-routable CIDRs, loopback escape vectors, or unauthorized hosts.
+* **Fail-Closed Scope Guard & External Target Scope Management:** Enforces strict boundary validation preventing unintended assessment against cloud metadata endpoints (`169.254.169.254`), non-routable CIDRs, or loopback escape vectors, while allowing authorized external hosts/subdomains and live HTTP reachability preflight checks.
+* **Dynamic Context & Execution Scaling:** Dynamically scales model context-window compaction budgets to the active provider's physical context limit and scales autonomous wall-clock timeouts (up to 6 hours) for deep 500-turn assessments.
 * **Audit-Ready Multi-Format Reporting:** Generates comprehensive executive HTML reports with SHA-256 evidence hashes, PDF summaries, SARIF v2.1.0 records, structured CSV matrices, and raw JSON telemetry.
 
 ---
@@ -98,11 +99,11 @@ Run the unified setup launcher:
 ```
 This automated script:
 1. Detects OS architecture, system CPU/RAM, and software prerequisites.
-2. Creates and isolates the virtual environment (`.venv/`).
-3. Installs runtime dependencies with `uv` (or falls back to `pip`).
-4. Generates `.env` from `.env.example` safely without overwriting existing settings.
-5. Verifies Docker daemon connectivity and pulls the Strix sandbox image (`ghcr.io/usestrix/strix-sandbox:1.3.0`).
-6. Executes environment preflight validation.
+2. Automatically installs `uv` and Python 3.12+ if missing, then creates `.venv/` and installs locked dependencies (`uv sync`).
+3. Generates `.env` from `.env.example` safely without overwriting existing settings.
+4. Checks, installs (on Linux when `sudo`/root is available), and starts the Docker daemon if needed, then pulls the Strix sandbox image (`ghcr.io/usestrix/strix-sandbox:1.3.0`).
+5. Executes environment preflight validation.
+6. Supports one-click **GitHub Codespaces** with built-in Docker-in-Docker (`ghcr.io/devcontainers/features/docker-in-docker:4`) via `.devcontainer/devcontainer.json`.
 
 ---
 
@@ -259,7 +260,7 @@ Every assessment automatically generates audit-grade deliverables in `strix_runs
 Run the automated test and code quality suites:
 
 ```bash
-# 1. Run full repository test suite (2,920+ passing tests)
+# 1. Run full repository test suite (3,014 passing tests)
 .venv/bin/python -m pytest tests/
 
 # 2. Run reporting and export subsystem tests (177 tests)
@@ -282,9 +283,9 @@ Run the automated test and code quality suites:
 
 ---
 
-## 14. Documented Operational Boundaries, Limitations & Responsible Use (RC1)
+## 14. Documented Operational Boundaries, Limitations & Responsible Use (v1.7.0 / v1.7.1)
 
-To ensure academic and operational transparency, the following qualifications are documented for the RC1 release:
+To ensure academic and operational transparency, the following qualifications are documented for the v1.7.0 / v1.7.1 release:
 
 1. **Candidate Verification Standards:** AI-VAPT strictly distinguishes genuine vulnerabilities from security observations. Hardening defects (e.g. missing security headers or wildcard CORS on unauthenticated static endpoints) are categorized as `VALIDATED_OBSERVATIONS` and are not claimed as weaponized exploits.
 2. **GAP-2 Adaptive Pivots:** Bounded alternative-path pivoting ($k \le 2$) triggers upon execution obstacles (timeouts, blocks). When endpoints respond deterministically without error, the engine completes candidate investigations without unnecessary pivoting.

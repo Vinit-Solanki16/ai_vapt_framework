@@ -1,6 +1,11 @@
 {
   "name": "AI-VAPT Operations Platform",
   "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:4": {}
+  },
+
   "customizations": {
     "vscode": {
       "settings": {
@@ -13,7 +18,9 @@
       ]
     }
   },
+
   "forwardPorts": [8000, 8080],
+
   "portsAttributes": {
     "8000": {
       "label": "AI-VAPT Web Console",
@@ -23,6 +30,7 @@
       "label": "Strix Viewer"
     }
   },
-  "postCreateCommand": "curl -LsSf https://astral.sh/uv/install.sh | sh && export PATH=\"$HOME/.local/bin:$PATH\" && uv sync"
+
+  "postCreateCommand": "curl -LsSf https://astral.sh/uv/install.sh | sh && export PATH=\"$HOME/.local/bin:$PATH\" && uv sync --frozen"
 }
 

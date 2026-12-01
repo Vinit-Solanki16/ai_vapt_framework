@@ -4916,11 +4916,15 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
             err_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr,), daemon=True)
             err_thread.start()
 
-            # Wall-clock timeout: 10m quick, 30m standard, 45m deep (bounded by turns)
-            wall_clock_timeout = (
+            # Wall-clock timeout: scale dynamically with scan depth and turn budget.
+            # Base minimums: 10m quick (600s), 30m standard (1800s), 60m deep (3600s).
+            # Deep autonomous pentesting with remote cloud LLMs requires sufficient
+            # wall-clock runway per turn (allowing up to 45s-60s per turn).
+            # We scale dynamically up to 6 hours (21600s) for high turn counts (e.g. 500 turns).
+            base_timeout = (
                 600 if scan_mode == "quick" else (1800 if scan_mode == "standard" else 3600)
             )
-            wall_clock_timeout = max(wall_clock_timeout, min(3600, max_turns * 30))
+            wall_clock_timeout = max(base_timeout, min(21600, max_turns * 60))
 
             proc_start_time = time.time()
             timed_out = False

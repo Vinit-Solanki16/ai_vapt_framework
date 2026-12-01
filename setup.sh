@@ -81,9 +81,21 @@ if [ "$DISK_AVAIL_MB" -lt 2000 ] && [ "$DISK_AVAIL_MB" -gt 0 ]; then
 fi
 
 # ------------------------------------------------------------------------------
-# 3. Validate Python
+# 3. Validate / Install Python 3.12+ and uv
 # ------------------------------------------------------------------------------
-log_step "3. Validating Python Runtime..."
+log_step "3. Validating Python Runtime & Package Manager (uv)..."
+
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+if ! command -v uv >/dev/null 2>&1; then
+    log_info "'uv' package manager not found. Attempting automatic installation..."
+    if command -v curl >/dev/null 2>&1; then
+        curl -LsSf https://astral.sh/uv/install.sh | sh || true
+        export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+    elif command -v pip3 >/dev/null 2>&1; then
+        pip3 install --user uv || true
+    fi
+fi
 
 PYTHON_BIN=""
 for cmd in python3.12 python3 python; do
@@ -91,16 +103,23 @@ for cmd in python3.12 python3 python; do
         VER_STR=$("$cmd" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)
         MAJOR=$(echo "$VER_STR" | cut -d. -f1)
         MINOR=$(echo "$VER_STR" | cut -d. -f2)
-        if [ "$MAJOR" -eq 3 ] && [ "$MINOR" -ge 12 ]; then
+        if [ -n "$MAJOR" ] && [ -n "$MINOR" ] && [ "$MAJOR" -eq 3 ] && [ "$MINOR" -ge 12 ]; then
             PYTHON_BIN="$cmd"
             break
         fi
     fi
 done
 
+if [ -z "$PYTHON_BIN" ] && command -v uv >/dev/null 2>&1; then
+    log_info "Python 3.12+ not found on system. Installing Python 3.12 via uv..."
+    if uv python install 3.12; then
+        PYTHON_BIN="$(uv python find 3.12 2>/dev/null || true)"
+    fi
+fi
+
 if [ -z "$PYTHON_BIN" ]; then
-    log_error "Python 3.12+ is required but was not found."
-    log_error "Please install Python 3.12 or newer (e.g. 'sudo apt install python3.12 python3.12-venv')."
+    log_error "Python 3.12+ is required but could not be found or installed automatically."
+    log_error "Please install Python 3.12+ (e.g. 'sudo apt install python3.12 python3.12-venv' or 'uv python install 3.12')."
     exit 1
 fi
 
@@ -195,7 +214,7 @@ if [ -f ".env" ]; then
 fi
 
 # ------------------------------------------------------------------------------
-# 8. Check Docker Installation and Daemon Connectivity
+# 8. Check / Install Docker and Ensure Daemon Connectivity
 # ------------------------------------------------------------------------------
 log_step "8. Checking Docker Runtime & Connectivity..."
 
@@ -203,12 +222,41 @@ DOCKER_CLI_PRESENT=false
 DOCKER_DAEMON_OK=false
 DOCKER_MODE="none"
 
+_run_priv() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+    else
+        return 1
+    fi
+}
+
+if ! command -v docker >/dev/null 2>&1; then
+    log_warn "Docker CLI ('docker') not found in PATH."
+    if [ "$ENV_KIND" != "GitHub Codespaces" ] && [ "$OS_TYPE" = "Linux" ]; then
+        log_info "Attempting automatic Docker Engine installation..."
+        if command -v curl >/dev/null 2>&1 && { [ "$(id -u)" -eq 0 ] || command -v sudo >/dev/null 2>&1; }; then
+            if curl -fsSL https://get.docker.com | _run_priv sh; then
+                log_success "Docker Engine installed successfully."
+            elif command -v apt-get >/dev/null 2>&1; then
+                _run_priv apt-get update && _run_priv apt-get install -y docker.io || true
+            fi
+            if id -nG "$USER" 2>/dev/null | grep -qwv docker; then
+                _run_priv usermod -aG docker "$USER" 2>/dev/null || true
+            fi
+        else
+            log_warn "Cannot auto-install Docker without curl and sudo/root."
+        fi
+    elif [ "$OS_TYPE" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
+        log_info "macOS detected. Install Docker Desktop with: brew install --cask docker"
+    fi
+fi
+
 if command -v docker >/dev/null 2>&1; then
     DOCKER_CLI_PRESENT=true
     DOCKER_VER=$(docker --version 2>/dev/null || echo "Unknown")
     log_success "Docker CLI is present: ${DOCKER_VER}"
-else
-    log_warn "Docker CLI ('docker') not found in PATH."
 fi
 
 # Check for Codespaces Secrets to automatically install TLS certificates
@@ -238,13 +286,26 @@ if [ "$DOCKER_CLI_PRESENT" = true ]; then
             DOCKER_DAEMON_OK=true
             DOCKER_MODE="local"
             log_success "Local Docker daemon is running and reachable via local socket."
-        elif echo "$DOCKER_ERR" | grep -qi "permission denied"; then
-            log_warn "Docker socket permission denied for user '$(whoami)'."
-            log_info "  To fix permissions, add user to docker group: sudo usermod -aG docker $USER && newgrp docker"
         else
-            log_warn "Local Docker daemon is not running or socket is inaccessible."
-            log_info "  Ensure Docker daemon is started: sudo systemctl start docker (or start Docker Desktop)."
-            log_info "  In GitHub Codespaces, configure remote Docker via DOCKER_HOST (see AI_VAPT_CODESPACES_RUNTIME_GUIDE.md)."
+            if [ "$OS_TYPE" = "Linux" ] && { [ "$(id -u)" -eq 0 ] || command -v sudo >/dev/null 2>&1; }; then
+                log_info "Local Docker daemon not reachable. Attempting to start Docker service..."
+                _run_priv systemctl enable --now docker 2>/dev/null || _run_priv service docker start 2>/dev/null || true
+                sleep 2
+            fi
+            DOCKER_ERR=$(docker info 2>&1 || true)
+            if docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
+                DOCKER_DAEMON_OK=true
+                DOCKER_MODE="local"
+                log_success "Local Docker daemon started and reachable."
+            elif echo "$DOCKER_ERR" | grep -qi "permission denied"; then
+                log_warn "Docker socket permission denied for user '$(whoami)'."
+                _run_priv usermod -aG docker "$USER" 2>/dev/null || true
+                log_info "  Added '$USER' to 'docker' group. Run 'newgrp docker' or re-login, then re-run ./setup.sh."
+            else
+                log_warn "Local Docker daemon is not running or socket is inaccessible."
+                log_info "  Ensure Docker daemon is started: sudo systemctl start docker (or start Docker Desktop)."
+                log_info "  In GitHub Codespaces, configure remote Docker via DOCKER_HOST (see AI_VAPT_CODESPACES_RUNTIME_GUIDE.md)."
+            fi
         fi
     fi
 fi

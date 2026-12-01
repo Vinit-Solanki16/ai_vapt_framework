@@ -440,12 +440,26 @@ def render_html_report(run_data: Any) -> str:
     )
 
     if not mitigation_sections:
-        # Provide proactive hardening guidelines for high-priority attack vectors evaluated
+        # Provide proactive hardening guidelines for attack vectors evaluated
+        # If candidates were abandoned due to unreachable backend, prefer passive headers over deep app endpoints
+        valid_candidates = [
+            c
+            for c in candidates
+            if c.get("state") != "ABANDONED" or c.get("endpoint") in ("/", "", None)
+        ]
         top_candidates = [
-            c for c in candidates if str(c.get("severity", "")).upper() in ("CRITICAL", "HIGH")
+            c
+            for c in valid_candidates
+            if str(c.get("severity", "")).upper() in ("CRITICAL", "HIGH")
         ][:3]
-        if not top_candidates and candidates:
-            top_candidates = candidates[:3]
+        if not top_candidates and valid_candidates:
+            top_candidates = valid_candidates[:3]
+        elif not top_candidates and candidates:
+            top_candidates = [c for c in candidates if "header" in str(c.get("name", "")).lower()][
+                :2
+            ]
+            if not top_candidates:
+                top_candidates = candidates[:2]
 
         fallback_mitigations = []
         for f_idx, tc in enumerate(top_candidates, 1):

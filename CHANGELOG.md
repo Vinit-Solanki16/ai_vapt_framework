@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.7.1] — 2026-12-02
+
+### Added & Improved
+- **External Target Scope Management:** Added frontend and backend support for configuring authorized external hosts/subdomains, plus live HTTP status reachability preflight probes (`scope_validator.py`) and stack-aware candidate generation (`exploit_assessor.py`).
+- **Dynamic Context Window & Wall-Clock Scaling:** Replaced static compaction thresholds with dynamic model context-window scaling and scaled autonomous wall-clock limits (up to 6 hours for 500-turn deep assessments) to prevent premature timeouts on remote cloud-hosted LLMs.
+- **GitHub Codespaces Docker-in-Docker:** Added `ghcr.io/devcontainers/features/docker-in-docker:4` and `uv sync --frozen` to `.devcontainer/devcontainer.json` for out-of-the-box autonomous Docker execution in Codespaces.
+- **Automated Fresh-System Provisioning (`setup.sh`):** Automatically checks and installs missing `uv`, Python 3.12+, and Docker Engine (on Linux with `sudo`/root) and starts the Docker daemon before pulling `ghcr.io/usestrix/strix-sandbox:1.3.0`.
+- **Report Mitigation Filtering (`strix/report/builder.py`):** Improved fallback mitigation selection when target endpoints are unreachable.
+
+### Verified
+- **Full Test Suite (`pytest`):** `3,014 passed, 4 skipped, 3 xfailed`.
+- **Linter (`ruff check .`):** `All checks passed!`.
+
+---
+
 ## [1.7.0-rc1] — 2026-11-16
 
 ### Release Overview

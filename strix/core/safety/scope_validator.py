@@ -14,6 +14,8 @@ import ipaddress
 import json
 import logging
 import socket
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -432,6 +434,36 @@ def validate_web_target(
             detail=f"Target host '{normalized_host}' is not listed in authorized hosts for engagement '{engagement_id}'.",
         )
 
+    # Non-destructive HTTP status probe to check backend service reachability
+    http_status: int | None = None
+    server_banner: str = ""
+    try:
+        from strix.core.safety.http_transport import create_scanner_ssl_context
+
+        ctx = create_scanner_ssl_context()
+        probe_req = urllib.request.Request(
+            raw,
+            headers={"User-Agent": "STRIX-VAPT/2.0 ScopeProbe"},
+            method="HEAD",
+        )
+        try:
+            with urllib.request.urlopen(probe_req, timeout=2.5, context=ctx) as r:
+                http_status = r.status
+                server_banner = r.headers.get("Server", "")
+        except urllib.error.HTTPError as h_err:
+            http_status = h_err.code
+            server_banner = h_err.headers.get("Server", "")
+    except Exception:
+        pass
+
+    auth_detail = f"Target authorized under approved engagement '{engagement_id}'."
+    if http_status in (502, 503, 504):
+        banner_str = f" ({server_banner})" if server_banner else ""
+        auth_detail += (
+            f" ⚠️ WARNING: Target responded with HTTP {http_status} Bad Gateway{banner_str}. "
+            "The backend application service appears offline or misconfigured."
+        )
+
     return TargetValidationResult(
         authorized=True,
         authorization_status="AUTHORIZED",
@@ -440,6 +472,7 @@ def validate_web_target(
         target_url=raw,
         resolved_host=normalized_host,
         port=port,
+        http_status=http_status,
         scheme=scheme,
         hostname=normalized_host,
         normalized_host=normalized_host,
@@ -450,5 +483,5 @@ def validate_web_target(
         address_validation="PASSED",
         resolved_ips=resolved_ips,
         engagement_id=engagement_id,
-        detail=f"Target authorized under approved engagement '{engagement_id}'.",
+        detail=auth_detail,
     )
