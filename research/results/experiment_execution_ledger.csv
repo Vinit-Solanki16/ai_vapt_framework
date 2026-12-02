@@ -1,0 +1,8 @@
+run_id,config_id,status,target,model,requests,input_tokens,cached_tokens,output_tokens,total_tokens,cost_usd,vulnerabilities_found,notes
+pilot-D,D,FAILED,http://127.0.0.1:3000,openai/kaggle-model,0,0,0,0,0,0.0,0,"Expired Cloudflare tunnel URL in cli-config.json"
+pilot-D-2,D,FAILED,http://127.0.0.1:3000,openai/kaggle-model,0,0,0,0,0,0.0,0,"Missing STRIX_LLM env var when overriding LLM_API_BASE"
+pilot-D-3,D,COMPLETED,http://127.0.0.1:3000,openai/kaggle-model,22,1244107,704114,5786,1249893,0.0,0,"Completed 10-turn quick scan; 1 surface reviewed, 0 findings"
+pilot-A,A,TIMED_OUT,http://127.0.0.1:3000,openai/kaggle-model,0,0,0,0,0,0.0,0,"Exceeded 1200s wall-clock budget (cancelled after ~35m)"
+pilot-B,B,NOT_RUN,http://127.0.0.1:3000,openai/kaggle-model,0,0,0,0,0,0.0,0,"Not executed after pilot-A wall-clock timeout"
+pilot-C,C,NOT_RUN,http://127.0.0.1:3000,openai/kaggle-model,0,0,0,0,0,0.0,0,"Not executed after pilot-A wall-clock timeout"
+pilot-U,U,NOT_RUN,http://127.0.0.1:3000,upstream-strix,0,0,0,0,0,0.0,0,"Not executed"

@@ -1,0 +1,37 @@
+{
+  "protocol_version": "1.0",
+  "recorded_utc": "2026-12-02T09:45:00Z",
+  "repository": "https://github.com/Vinit-Solanki16/ai_vapt_framework",
+  "research_branch": "research/v1.7.1-validation",
+  "base_branch": "release/v1.7.1",
+  "head_commit_sha": "6c677a8368ac518360980c91f5d0da7a3eb556e6",
+  "dirty_status_at_freeze": "clean",
+  "upstream_fork_merge_commit": "3fc1ab0f56d1054e0db1ae8d702ec27c9f67bdf3",
+  "upstream_parent_sha": "64456d46dfc552ebb4194b90b68c03ed42319de9",
+  "upstream_initial_commit_sha": "74327a3571223c4f26c5ac31f2365a941a4dadd5",
+  "version_discrepancy": {
+    "git_tag": "v1.7.1",
+    "changelog_version": "1.7.1",
+    "pyproject_toml_version": "1.7.0",
+    "note": "pyproject.toml still declares 1.7.0 while CHANGELOG.md and git tag declare 1.7.1"
+  },
+  "uv_lock_sha256": "0975735ff41af4b3ba9f543f24177983e53be9ebe6f7dbdaafdd4f77094b88a2",
+  "environment": {
+    "os": "Linux 6.18.33.2-microsoft-standard-WSL2 x86_64",
+    "python": "3.11.16",
+    "uv": "0.12.19",
+    "docker": "29.9.2",
+    "cpu_cores": 12,
+    "ram_total": "7.6Gi",
+    "disk_available": "927G"
+  },
+  "docker_images": {
+    "juice_shop": "bkimminich/juice-shop:latest (42843723a7bf, 531MB)",
+    "strix_sandbox": "ghcr.io/usestrix/strix-sandbox:1.3.0 (f6906c3114e5, 5.9GB)"
+  },
+  "inference_config": {
+    "env_file_present": true,
+    "configured_keys": ["OPENROUTER_API_KEY"],
+    "shell_env_vars_set": false
+  }
+}

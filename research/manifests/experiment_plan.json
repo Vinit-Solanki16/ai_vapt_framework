@@ -1,0 +1,32 @@
+{
+  "plan_version": "1.0",
+  "created_utc": "2026-12-02T09:47:00Z",
+  "study_type": "exploratory_pilot",
+  "budget": {
+    "max_paid_spend_usd": 0.0,
+    "max_live_runs": 5,
+    "max_wall_time_seconds_per_run": 1200,
+    "max_aggregate_wall_time_seconds": 6000
+  },
+  "target": {
+    "name": "OWASP Juice Shop",
+    "url": "http://127.0.0.1:3000",
+    "image": "bkimminich/juice-shop:latest@42843723a7bf"
+  },
+  "configurations": [
+    {"id": "U", "label": "Upstream Strix baseline", "gap1": false, "gap2": false, "status": "planned"},
+    {"id": "A", "label": "AI-VAPT (GAP-1 OFF, GAP-2 OFF)", "gap1": false, "gap2": false, "status": "planned"},
+    {"id": "B", "label": "AI-VAPT (GAP-1 ON, GAP-2 OFF)", "gap1": true, "gap2": false, "status": "planned"},
+    {"id": "C", "label": "AI-VAPT (GAP-1 OFF, GAP-2 ON)", "gap1": false, "gap2": true, "status": "planned"},
+    {"id": "D", "label": "AI-VAPT (GAP-1 ON, GAP-2 ON)", "gap1": true, "gap2": true, "status": "planned"}
+  ],
+  "primary_metrics": [
+    "evidence_supported_yield",
+    "precision",
+    "recall",
+    "f1",
+    "attempt_budget_violations",
+    "valid_pivots",
+    "unsupported_confirmed_claim_rate"
+  ]
+}

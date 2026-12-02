@@ -1,0 +1,7 @@
+claim_id,claim,evidence_artifact,verification_status
+C1,"GAP-1 composite scoring formula and bounds",research/tests/test_phase_b_gates.py,VERIFIED
+C2,"GAP-2 bounded pivot and scope enforcement",research/tests/test_phase_b_gates.py,VERIFIED
+C3,"Evidence hashing, JWT redaction, reconciliation",research/tests/test_phase_b_gates.py,VERIFIED
+C4,"Ablation flags control runner.py GapRun",strix/core/runner.py,VERIFIED_POST_FIX
+C5,"Kaggle GGUF live feasibility (pilot-D-3)",strix_runs/pilot-D-3/run.json,VERIFIED_HISTORICAL
+C6,"5-configuration comparative ablation",research/results/experiment_execution_ledger.csv,INCOMPLETE_1_OF_5

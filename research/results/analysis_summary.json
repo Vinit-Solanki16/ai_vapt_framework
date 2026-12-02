@@ -1,0 +1,27 @@
+{
+  "ground_truth_total_cases": 10,
+  "adjudication_status": "provisional",
+  "phase_b_gates_total": 12,
+  "phase_b_gates_passed": 12,
+  "phase_b_gates_failed": 0,
+  "live_pilot_runs_planned": 5,
+  "live_pilot_runs_executed": 1,
+  "executed_runs": [
+    {
+      "run_name": "pilot-D-3",
+      "config_id": "D",
+      "status": "completed",
+      "target": "http://127.0.0.1:3000",
+      "model": "openai/kaggle-model",
+      "requests": 22,
+      "input_tokens": 1244107,
+      "cached_tokens": 704114,
+      "output_tokens": 5786,
+      "total_tokens": 1249893,
+      "cost_usd": 0.0,
+      "vulnerabilities_found": 0
+    }
+  ],
+  "remaining_planned_configs": ["U", "A", "B", "C"],
+  "status": "PARTIAL_EVALUATION_COMPLETE"
+}

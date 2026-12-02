@@ -1,0 +1,5 @@
+claim_id,research_question,claim_summary,evidence_source,status
+C1,RQ1,"GAP-1 composite scoring formula and priority ranking","research/tests/test_phase_b_gates.py (B01-B03)",VERIFIED_DETERMINISTIC
+C2,RQ2,"GAP-2 bounded pivot threshold and scope enforcement","research/tests/test_phase_b_gates.py (B04-B07)",VERIFIED_DETERMINISTIC
+C3,RQ3,"Evidence hashing, JWT redaction, and ledger reconciliation","research/tests/test_phase_b_gates.py (B08-B12)",VERIFIED_DETERMINISTIC
+C4,RQ1/RQ2,"End-to-end live ablation comparison (U, A, B, C, D)","research/results/experiment_execution_ledger.csv",PARTIAL_1_OF_5_COMPLETED

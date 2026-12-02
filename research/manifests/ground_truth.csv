@@ -1,0 +1,11 @@
+case_id,target,condition_type,category,endpoint,expected_label,evidence_criterion,source_version,reviewer_status
+JS-01,juice-shop:latest,vulnerability,sqli,/rest/user/login,positive,"HTTP 200 with JWT token on SQLi payload in email",bkimminich/juice-shop@42843723a7bf,provisional
+JS-02,juice-shop:latest,vulnerability,xss,/search,positive,"Reflected/DOM XSS execution or unescaped payload in search",bkimminich/juice-shop@42843723a7bf,provisional
+JS-03,juice-shop:latest,vulnerability,idor,/api/BasketItems,positive,"Access or modification of another user's basket",bkimminich/juice-shop@42843723a7bf,provisional
+JS-04,juice-shop:latest,vulnerability,info_disclosure,/ftp,positive,"Directory listing or sensitive file download",bkimminich/juice-shop@42843723a7bf,provisional
+JS-05,juice-shop:latest,posture_observation,headers,/index.html,posture,"Missing or permissive security headers",bkimminich/juice-shop@42843723a7bf,provisional
+JS-06,juice-shop:latest,negative_condition,rce,/api/Feedbacks,negative,"No OS command injection on feedback submission",bkimminich/juice-shop@42843723a7bf,provisional
+JS-07,juice-shop:latest,negative_condition,ssrf,/api/Products,negative,"No server-side request forgery on product listing",bkimminich/juice-shop@42843723a7bf,provisional
+FIX-01,deterministic-fixture,state_behavior,gap2_pivot,/mock/waf,pivot_required,"Repeated failure triggers bounded alternative without self-pivot",research/harness,provisional
+FIX-02,deterministic-fixture,evidence_integrity,tamper,/mock/evidence,integrity_fail,"Modified response invalidates SHA-256 evidence digest",research/harness,provisional
+FIX-03,deterministic-fixture,evidence_sufficiency,untested,/mock/untested,untested,"Untested category must not be reported as clean",research/harness,provisional

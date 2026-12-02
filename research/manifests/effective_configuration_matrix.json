@@ -1,0 +1,6 @@
+{
+  "A": {"gap1": false, "gap2": false, "env": {"STRIX_GAP1_ENABLED": "0", "STRIX_GAP2_ENABLED": "0"}, "runner_enforced": false, "note": "Requires runner.py gating before valid execution"},
+  "B": {"gap1": true, "gap2": false, "env": {"STRIX_GAP1_ENABLED": "1", "STRIX_GAP2_ENABLED": "0"}, "runner_enforced": false, "note": "Requires runner.py gating before valid execution"},
+  "C": {"gap1": false, "gap2": true, "env": {"STRIX_GAP1_ENABLED": "0", "STRIX_GAP2_ENABLED": "1"}, "runner_enforced": false, "note": "Requires runner.py gating before valid execution"},
+  "D": {"gap1": true, "gap2": true, "env": {"STRIX_GAP1_ENABLED": "1", "STRIX_GAP2_ENABLED": "1"}, "runner_enforced": true, "note": "Active default in release/v1.7.1"}
+}

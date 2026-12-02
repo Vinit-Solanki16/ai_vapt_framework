@@ -1,0 +1,7 @@
+path,commit_ref,classification,behavioral_change,attribution,research_claim
+strix/core/,345c003..6c677a8,new,"Autonomous VAPT decision engine, GAP-1 triage scoring, GAP-2 bounded pivoting, scope validation",AI-VAPT original,RQ1 & RQ2
+strix/report/builder.py,345c003..6c677a8,modified,"Evidence-aware reporting, mitigation filtering, finding classification (confirmed/posture/untested)",AI-VAPT original,RQ3
+strix/agents/,81ac98e..6c677a8,modified,"Extended Strix agent graph with VAPT lifecycle hooks and dynamic context window scaling",Inherited + Modified,RQ1 & RQ4
+strix/tools/,81ac98e..6c677a8,inherited,"Proxy, browser, terminal, and scanner tools inherited from upstream Strix",Upstream Strix,Baseline infrastructure
+strix/runtime/,81ac98e..6c677a8,modified,"Docker sandbox runtime with host device passthrough and Codespaces DinD support",Inherited + Modified,RQ4
+strix/interface/,81ac98e..6c677a8,modified,"CLI/TUI and web API lifecycle for autonomous VAPT",Inherited + Modified,Baseline infrastructure

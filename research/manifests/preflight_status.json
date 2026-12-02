@@ -1,0 +1,9 @@
+{
+  "timestamp_utc": "2026-12-02T09:45:13.474793+00:00",
+  "git_head": "6c677a8368ac518360980c91f5d0da7a3eb556e6",
+  "git_branch": "research/v1.7.1-validation",
+  "docker_available": true,
+  "strix_llm_set": false,
+  "llm_api_key_set": false,
+  "openrouter_key_in_env_file": true
+}

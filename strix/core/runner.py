@@ -950,14 +950,23 @@ async def run_strix_scan(
         report_state = ReportState(scan_id)
         set_global_report_state(report_state)
 
+    from strix.core.gap_bridge import gap1_enabled, gap2_enabled
     from strix.core.gap_run import GapRun
 
-    gap_run = GapRun.load(scan_id, state_dir)
-    report_state.gap_run = gap_run
-    set_global_gap_run(gap_run)
+    gap1_on = gap1_enabled()
+    gap2_on = gap2_enabled()
 
-    # Populate candidates if not already present
-    if not gap_run.candidates:
+    if gap1_on or gap2_on:
+        gap_run = GapRun.load(scan_id, state_dir)
+        report_state.gap_run = gap_run
+        set_global_gap_run(gap_run)
+    else:
+        gap_run = None
+        report_state.gap_run = None
+        set_global_gap_run(None)
+
+    # Populate candidates if not already present (only when GAP-1 is enabled)
+    if gap_run is not None and gap1_on and not gap_run.candidates:
         c_list = scan_config.get("candidates") or []
         if isinstance(c_list, list) and c_list:
             for idx, c in enumerate(c_list):

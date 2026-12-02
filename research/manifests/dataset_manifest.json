@@ -1,0 +1,15 @@
+{
+  "dataset_version": "1.0",
+  "created_utc": "2026-12-02T09:46:00Z",
+  "target_lab": {
+    "name": "OWASP Juice Shop",
+    "image": "bkimminich/juice-shop:latest",
+    "digest": "42843723a7bf",
+    "bind_address": "127.0.0.1:3000",
+    "reset_procedure": "docker rm -f research-juice-shop && docker run -d --name research-juice-shop -p 127.0.0.1:3000:3000 bkimminich/juice-shop:latest"
+  },
+  "total_cases": 10,
+  "live_lab_cases": 7,
+  "deterministic_fixture_cases": 3,
+  "adjudication_status": "provisional (awaiting independent mentor review)"
+}

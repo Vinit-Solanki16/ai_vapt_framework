@@ -1,0 +1,6 @@
+config_id,gap1_enabled,gap2_enabled,runs_completed,vulnerabilities_found,precision,recall,f1,cost_usd
+U,false,false,0,NA,NA,NA,NA,0.0
+A,false,false,0,NA,NA,NA,NA,0.0
+B,true,false,0,NA,NA,NA,NA,0.0
+C,false,true,0,NA,NA,NA,NA,0.0
+D,true,true,1,0,NA,NA,NA,0.0
