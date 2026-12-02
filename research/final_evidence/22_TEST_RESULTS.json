@@ -1,0 +1,22 @@
+{
+  "commit_sha": "175121ea71be4200fd410e8453adfc0c3ac725d9",
+  "research_gates": {
+    "command": "uv run pytest research/tests/test_phase_b_gates.py -v",
+    "passed": 14,
+    "failed": 0,
+    "duration_seconds": 1.24,
+    "exit_code": 0
+  },
+  "ruff_lint_strix": {
+    "command": "uv run ruff check strix/",
+    "exit_code": 0
+  },
+  "baseline_full_suite_release_v1_7_1": {
+    "commit_sha": "6c677a8368ac518360980c91f5d0da7a3eb556e6",
+    "passed": 3014,
+    "skipped": 4,
+    "xfailed": 3,
+    "duration_seconds": 406.31,
+    "exit_code": 0
+  }
+}

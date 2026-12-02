@@ -1,0 +1,7 @@
+claim_id,research_question,claim_statement,source_file,verification_evidence,status
+C1,RQ1,"GAP-1 composite scoring formula and bounds [0.05, 1.0]",strix/core/triage/scoring.py,research/tests/test_phase_b_gates.py::test_b01_gap1_scoring_formula_and_bounds,VERIFIED
+C2,RQ2,"GAP-2 scope enforcement and bounded pivot threshold",strix/core/decision_engine/engine.py,research/tests/test_phase_b_gates.py::test_b04_gap2_attempt_limit_and_scope_enforced,VERIFIED
+C3,RQ3,"Evidence SHA-256 hashing, JWT redaction, and reconciliation",strix/report/evidence.py,research/tests/test_phase_b_gates.py::test_b08_evidence_hashing_detects_legacy_and_tampering,VERIFIED
+C4,RQ1/RQ2,"Ablation flags genuinely gate GapRun in runner.py",strix/core/runner.py,research/tests/test_phase_b_gates.py::test_ablation_flags_control_gap_bridge,VERIFIED
+C5,RQ4,"Kaggle GGUF 131K-context live feasibility (pilot-D-3)",strix_runs/pilot-D-3/run.json,research/results/experiment_execution_ledger.csv,VERIFIED_HISTORICAL
+C6,RQ1/RQ2,"5-configuration live ablation comparison (U, A, B, C, D)",research/results/experiment_execution_ledger.csv,4 of 5 configs unexecuted,INCOMPLETE

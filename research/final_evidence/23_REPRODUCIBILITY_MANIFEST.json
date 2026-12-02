@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/Vinit-Solanki16/ai_vapt_framework",
+  "branch": "research/v1.7.1-validation",
+  "commit_sha": "175121ea71be4200fd410e8453adfc0c3ac725d9",
+  "base_release_sha": "6c677a8368ac518360980c91f5d0da7a3eb556e6",
+  "upstream_fork_sha": "3fc1ab0f56d1054e0db1ae8d702ec27c9f67bdf3",
+  "uv_lock_sha256": "0975735ff41af4b3ba9f543f24177983e53be9ebe6f7dbdaafdd4f77094b88a2",
+  "docker_images": {
+    "juice_shop": "bkimminich/juice-shop@sha256:42843723a7bf4246aa5d63c324978b17ef296ac78434aeddd34c427bfb5853f4",
+    "strix_sandbox": "ghcr.io/usestrix/strix-sandbox@sha256:f6906c3114e504fd1a218fcf028d7a0e46851118403a438b63956de6ea7c4331"
+  }
+}

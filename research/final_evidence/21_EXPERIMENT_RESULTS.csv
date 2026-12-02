@@ -1,0 +1,8 @@
+run_id,config_id,commit_sha,status,target_digest,requests,input_tokens,cached_tokens,output_tokens,total_tokens,cost_usd,findings
+pilot-D,D,6c677a8,FAILED,42843723a7bf,0,0,0,0,0,0.0,0
+pilot-D-2,D,6c677a8,FAILED,42843723a7bf,0,0,0,0,0,0.0,0
+pilot-D-3,D,6c677a8,COMPLETED,42843723a7bf,22,1244107,704114,5786,1249893,0.0,0
+pilot-A,A,6c677a8,TIMED_OUT,42843723a7bf,41,1857046,0,4203,1861249,0.0,0
+pilot-B,B,175121e,NOT_RUN,42843723a7bf,0,0,0,0,0,0.0,0
+pilot-C,C,175121e,NOT_RUN,42843723a7bf,0,0,0,0,0,0.0,0
+pilot-U,U,64456d4,NOT_RUN,42843723a7bf,0,0,0,0,0,0.0,0
