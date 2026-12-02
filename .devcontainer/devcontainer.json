@@ -1,6 +1,9 @@
 {
   "name": "AI-VAPT Operations Platform",
-  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
 
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:4": {}
@@ -31,6 +34,5 @@
     }
   },
 
-  "postCreateCommand": "curl -LsSf https://astral.sh/uv/install.sh | sh && export PATH=\"$HOME/.local/bin:$PATH\" && uv sync --frozen"
+  "postCreateCommand": "curl -LsSf https://astral.sh/uv/install.sh | sh && export PATH=\"$HOME/.local/bin:$PATH\" && uv sync --frozen --link-mode=copy"
 }
-
