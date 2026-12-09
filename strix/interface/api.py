@@ -531,7 +531,7 @@ _ENGAGEMENTS: dict[str, dict[str, Any]] = {
         "id": "default-local",
         "name": "Local Lab Environment",
         "authorized_hosts": ["localhost", "127.0.0.1", "host.docker.internal"],
-        "allowed_ports": [80, 443, 8000, 8080, 8888, 9191],
+        "allowed_ports": [80, 443, 3001, 8000, 8080, 8888, 9191],
         "created_at": datetime.now(UTC).isoformat(),
     }
 }
@@ -637,6 +637,201 @@ def productive_tool_count(
                 total = max(total, productive_tool_count_from_db(cd))
                 break
     return total
+
+
+def _candidate_run_state_files(run_dir: Path | str | None, filename: str) -> list[Path]:
+    if not run_dir:
+        return []
+    r_p = Path(run_dir)
+    cands = [
+        r_p / ".state" / filename,
+        r_p / filename,
+        r_p.parent / f"{r_p.name}-engine" / ".state" / filename,
+        r_p.parent / f"{r_p.name}-engine" / filename,
+    ]
+    if r_p.name.endswith("-engine"):
+        base_name = r_p.name[:-7]
+        cands.extend(
+            [
+                r_p.parent / base_name / ".state" / filename,
+                r_p.parent / base_name / filename,
+            ]
+        )
+    return cands
+
+
+def extract_authoritative_agent_hierarchy(
+    run_data: dict[str, Any] | None, run_dir: Path | str | None = None
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Read genuine agent hierarchy from .state/agents.json, .state/agents.db, or run_data.
+
+    Never fabricates synthetic subagents: if no multi-agent state file exists, only
+    returns nodes already persisted in run_data or a single observed root coordinator.
+    """
+    data = run_data or {}
+    nodes_by_id: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, Any]] = []
+    source = "none"
+
+    # 1. Authoritative .state/agents.json (written by live Strix agent graph runtime)
+    for agents_json in _candidate_run_state_files(run_dir, "agents.json"):
+        if not agents_json.is_file():
+            continue
+        try:
+            payload = json.loads(agents_json.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        statuses = payload.get("statuses") or {}
+        names = payload.get("names") or {}
+        parent_of = payload.get("parent_of") or {}
+        errors = payload.get("errors") or {}
+        tasks = payload.get("tasks") or {}
+        if isinstance(statuses, dict) and statuses:
+            source = "agents_json"
+            for aid, status in statuses.items():
+                if not isinstance(aid, str) or not aid.strip():
+                    continue
+                parent_id = parent_of.get(aid) if isinstance(parent_of, dict) else None
+                nodes_by_id[aid] = {
+                    "id": aid,
+                    "name": str(
+                        names.get(aid) if isinstance(names, dict) and names.get(aid) else aid
+                    ),
+                    "parent_id": str(parent_id) if parent_id else None,
+                    "status": str(status or "unknown"),
+                    "task": str(tasks.get(aid))
+                    if isinstance(tasks, dict) and tasks.get(aid)
+                    else None,
+                    "error": str(errors.get(aid))
+                    if isinstance(errors, dict) and errors.get(aid)
+                    else None,
+                    "source": "agents_json",
+                }
+                if parent_id:
+                    edges.append({"from": str(parent_id), "to": aid, "relation": "spawned"})
+            break
+
+    # 2. Enrich tool-call counts per session/agent from .state/agents.db if available
+    for agents_db in _candidate_run_state_files(run_dir, "agents.db"):
+        if not agents_db.is_file():
+            continue
+        try:
+            conn = sqlite3.connect(f"file:{agents_db}?mode=ro", uri=True)
+            cur = conn.cursor()
+            cols = [row[1] for row in cur.execute("PRAGMA table_info(agent_messages)").fetchall()]
+            if "session_id" in cols and "message_data" in cols:
+                rows = cur.execute(
+                    "SELECT session_id, COUNT(*) FROM agent_messages WHERE message_data LIKE '%function_call%' GROUP BY session_id"
+                ).fetchall()
+                for sid, cnt in rows:
+                    sid_str = str(sid or "").strip()
+                    if not sid_str:
+                        continue
+                    if sid_str in nodes_by_id:
+                        nodes_by_id[sid_str]["tool_calls"] = int(cnt)
+                    elif source == "none":
+                        nodes_by_id[sid_str] = {
+                            "id": sid_str,
+                            "name": sid_str,
+                            "parent_id": None,
+                            "status": str(data.get("status") or "unknown"),
+                            "tool_calls": int(cnt),
+                            "source": "agents_db",
+                        }
+                if nodes_by_id and source == "none":
+                    source = "agents_db"
+            conn.close()
+        except Exception:
+            pass
+        break
+
+    # 3. Preserve any pre-populated genuine agents or agent_graph in run_data
+    if not nodes_by_id and isinstance(data.get("agents"), list):
+        for idx, item in enumerate(data["agents"]):
+            if not isinstance(item, dict):
+                continue
+            aid = str(item.get("id") or item.get("agent_id") or f"agent-{idx}")
+            parent_id = item.get("parent_id")
+            nodes_by_id[aid] = {
+                "id": aid,
+                "name": str(item.get("name") or item.get("role") or aid),
+                "parent_id": str(parent_id) if parent_id else None,
+                "status": str(item.get("status") or "unknown"),
+                "task": item.get("task") or item.get("active_task"),
+                "error": item.get("error"),
+                "tool_calls": item.get("tool_calls"),
+                "source": str(item.get("source") or "run_record"),
+            }
+            if parent_id:
+                edges.append({"from": str(parent_id), "to": aid, "relation": "spawned"})
+        if nodes_by_id:
+            source = "run_record"
+
+    # 4. Fallback: observed active_agent from run_record only (no synthetic children)
+    if not nodes_by_id and data.get("active_agent"):
+        root_name = str(data.get("active_agent")).strip()
+        if root_name:
+            nodes_by_id["root"] = {
+                "id": "root",
+                "name": root_name,
+                "parent_id": None,
+                "status": str(data.get("status") or "running"),
+                "task": str(data.get("active_task") or "") or None,
+                "source": "run_record",
+            }
+            source = "run_record"
+
+    hierarchy = list(nodes_by_id.values())
+    graph = (
+        {
+            "source": source,
+            "nodes": hierarchy,
+            "edges": edges,
+            "total_agents": len(hierarchy),
+        }
+        if hierarchy
+        else None
+    )
+    return hierarchy, graph
+
+
+def collect_runtime_system_metrics() -> dict[str, Any]:
+    """Collect genuine host/process CPU and memory telemetry using Python stdlib only."""
+    metrics: dict[str, Any] = {
+        "measured_at": _utc_now(),
+        "cpu_count": os.cpu_count() or 1,
+    }
+    try:
+        load1, load5, load15 = os.getloadavg()
+        cpu_count = max(1, os.cpu_count() or 1)
+        metrics["load_average_1m"] = round(load1, 2)
+        metrics["load_average_5m"] = round(load5, 2)
+        metrics["load_average_15m"] = round(load15, 2)
+        metrics["cpu_utilization_percent"] = round(min(100.0, (load1 / cpu_count) * 100.0), 1)
+    except (AttributeError, OSError):
+        pass
+    try:
+        meminfo = Path("/proc/meminfo")
+        if meminfo.is_file():
+            vals: dict[str, int] = {}
+            for line in meminfo.read_text(encoding="utf-8").splitlines():
+                parts = line.split(":")
+                if len(parts) == 2:
+                    num = parts[1].strip().split(" ")[0]
+                    if num.isdigit():
+                        vals[parts[0].strip()] = int(num)
+            total_kb = vals.get("MemTotal", 0)
+            avail_kb = vals.get("MemAvailable", vals.get("MemFree", 0))
+            if total_kb > 0:
+                used_kb = max(0, total_kb - avail_kb)
+                metrics["memory_total_mb"] = round(total_kb / 1024.0, 1)
+                metrics["memory_used_mb"] = round(used_kb / 1024.0, 1)
+                metrics["memory_utilization_percent"] = round((used_kb / total_kb) * 100.0, 1)
+    except Exception:
+        pass
+    return metrics
 
 
 _ENGINE_FAILED_STATUSES = frozenset({"failed", "error", "interrupted", "aborted"})
@@ -7025,6 +7220,7 @@ async def create_run(
 ):
     """Launch a new assessment run in the background."""
     global _CURRENT_ACTIVE_RUN_ID
+    validated_engagement_id: str | None = req.engagement_id
     if req.mode in ("web", "autonomous", "web_controlled", "lightweight", "in_process"):
         target_candidate = req.target_url or req.target
         if not target_candidate:
@@ -7037,37 +7233,36 @@ async def create_run(
                 status_code=400,
                 detail="Explicit operator scope acknowledgement is required to assess target.",
             )
-        from strix.core.safety.scope_validator import validate_web_target
+        from strix.core.safety.scope_validator import (
+            get_engagement,
+            validate_additional_authorized_host,
+            validate_web_target,
+        )
 
+        # Fail-closed: NEVER auto-authorize a target after scope rejection.
         scope_res = validate_web_target(
             target_candidate,
             operator_scope_confirmed=req.target_scope_acknowledged,
             engagement_id=req.engagement_id,
+            is_automated_scan=True,
         )
-        if not scope_res.authorized and req.target_scope_acknowledged:
-            from urllib.parse import urlparse
-
-            from strix.core.safety.scope_validator import authorize_host_scope
-
-            parsed = urlparse(
-                target_candidate if "://" in target_candidate else f"http://{target_candidate}"
-            )
-            target_host = parsed.hostname or target_candidate
-            authorize_host_scope(
-                host=target_host,
-                name=f"Authorized Engagement: {target_host}",
-                owner_approval=True,
-                additional_hosts=req.additional_authorized_hosts or [],
-            )
-            scope_res = validate_web_target(
-                target_candidate,
-                operator_scope_confirmed=req.target_scope_acknowledged,
-            )
         if not scope_res.authorized:
             raise HTTPException(
                 status_code=403,
-                detail=f"Target '{target_candidate}' is not authorized. {scope_res.message}",
+                detail=f"Target '{target_candidate}' is not authorized ({scope_res.authorization_status}). {scope_res.message}",
             )
+
+        validated_engagement_id = scope_res.engagement_id or req.engagement_id or "default-local"
+        bound_engagement = get_engagement(validated_engagement_id)
+        for extra_host in getattr(req, "additional_authorized_hosts", []) or []:
+            ok_extra, reason_extra = validate_additional_authorized_host(
+                extra_host, bound_engagement
+            )
+            if not ok_extra:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Additional authorized host '{extra_host}' rejected by scope policy: {reason_extra}",
+                )
 
     if req.mode == "autonomous":
         # _CURRENT_ACTIVE_RUN_ID is process memory; it can outlive a crashed
@@ -7237,6 +7432,7 @@ async def create_run(
     now_iso = datetime.now(UTC).isoformat()
     run_record = {
         "run_id": run_id,
+        "engagement_id": validated_engagement_id or req.engagement_id or "default-local",
         "status": "queued",
         "execution_mode": execution_mode,
         "start_time": now_iso,
@@ -7298,12 +7494,59 @@ async def create_run(
     )
 
 
+def _terminate_run_process(run_id: str, timeout: float = 3.0) -> tuple[bool, str]:
+    """Terminate an active worker subprocess and verify exit before clearing tracking.
+
+    Returns (terminated, detail). Never reports success if the process remains alive
+    or if terminate/kill failed while poll() still indicates a live worker.
+    """
+    global _CURRENT_ACTIVE_RUN_ID
+    proc = _ACTIVE_PROCESSES.get(run_id)
+    if proc is None:
+        if run_id == _CURRENT_ACTIVE_RUN_ID:
+            _CURRENT_ACTIVE_RUN_ID = None
+        return (True, "No active subprocess tracked for run.")
+
+    exit_code = proc.poll()
+    if exit_code is not None:
+        _ACTIVE_PROCESSES.pop(run_id, None)
+        if run_id == _CURRENT_ACTIVE_RUN_ID:
+            _CURRENT_ACTIVE_RUN_ID = None
+        return (True, f"Worker process already exited (code={exit_code}).")
+
+    errors: list[str] = []
+    try:
+        proc.terminate()
+        proc.wait(timeout=timeout)
+    except Exception as exc:
+        errors.append(f"terminate: {exc}")
+        try:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+        except Exception as kill_exc:
+            errors.append(f"kill: {kill_exc}")
+
+    final_poll = proc.poll()
+    if final_poll is None:
+        pid = getattr(proc, "pid", "unknown")
+        err_msg = (
+            "; ".join(errors) if errors else "process remained alive after SIGTERM and SIGKILL"
+        )
+        return (False, f"Worker process (pid={pid}) failed to terminate: {err_msg}")
+
+    _ACTIVE_PROCESSES.pop(run_id, None)
+    if run_id == _CURRENT_ACTIVE_RUN_ID:
+        _CURRENT_ACTIVE_RUN_ID = None
+    return (True, f"Worker process terminated (exit={final_poll}).")
+
+
 @app.post("/runs/{run_id}/stop")
 async def stop_run(
     run_id: str,
     user: dict[str, Any] = Depends(require_operator),
 ):
-    """Gracefully abort or stop a running assessment."""
+    """Gracefully abort or stop a running assessment; fails honestly if worker termination fails."""
     run = _RUNS.get(run_id)
     if not run:
         _load_runs_from_disk()
@@ -7311,20 +7554,25 @@ async def stop_run(
     if not run:
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
 
-    proc = _ACTIVE_PROCESSES.get(run_id)
-    if proc and proc.poll() is None:
-        try:
-            proc.terminate()
-            proc.wait(timeout=3.0)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-        _ACTIVE_PROCESSES.pop(run_id, None)
+    terminated, term_detail = _terminate_run_process(run_id)
+    if not terminated:
+        run["termination_error"] = term_detail
+        run.setdefault("events", []).append(
+            {
+                "timestamp": _utc_now(),
+                "event": "RUN_STOP_FAILED",
+                "message": f"Failed to terminate worker process for run {run_id}: {term_detail}",
+            }
+        )
+        _save_run_to_disk(run)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Worker termination failed for run {run_id}: {term_detail}",
+        )
 
     run["status"] = "aborted"
     run["completed_at"] = _utc_now()
+    run["termination_error"] = None
     _finalize_run_lifecycle(run, status="aborted", error="operator request")
     if "progress" in run and isinstance(run["progress"], dict):
         cur_pct = run["progress"].get("percent", 0)
@@ -7338,11 +7586,15 @@ async def stop_run(
         {
             "timestamp": _utc_now(),
             "event": "RUN_STOPPED",
-            "message": "Operator requested early termination of assessment.",
+            "message": f"Operator requested early termination of assessment. {term_detail}",
         }
     )
     _save_run_to_disk(run)
-    return {"status": "ok", "message": f"Run {run_id} stopped successfully"}
+    return {
+        "status": "ok",
+        "terminated": True,
+        "message": f"Run {run_id} stopped successfully ({term_detail})",
+    }
 
 
 @app.get("/runs")
@@ -7406,6 +7658,14 @@ async def get_run_status(
         except Exception:
             pass
 
+    hierarchy, graph = extract_authoritative_agent_hierarchy(
+        run, run_dir=run_dir if run_dir.is_dir() else None
+    )
+    run["agents"] = hierarchy
+    run["agent_hierarchy"] = hierarchy
+    run["agent_graph"] = graph
+    run["system_metrics"] = collect_runtime_system_metrics()
+
     return RunStatus(**run)
 
 
@@ -7446,6 +7706,46 @@ async def resume_run(
             status_code=400,
             detail=f"Run {run_id} is in status '{run.get('status')}' and cannot be resumed (must be one of {resumable_statuses}).",
         )
+
+    # Re-validate target and additional hosts against current engagement authorization before resuming
+    resume_target = run.get("target_url")
+    resume_engagement_id = run.get("engagement_id") or "default-local"
+    if resume_target and run.get("mode") in (
+        "web",
+        "autonomous",
+        "web_controlled",
+        "lightweight",
+        "in_process",
+    ):
+        from strix.core.safety.scope_validator import (
+            get_engagement,
+            validate_additional_authorized_host,
+            validate_web_target,
+        )
+
+        scope_res = validate_web_target(
+            str(resume_target),
+            engagement_id=str(resume_engagement_id),
+            operator_scope_confirmed=True,
+            is_automated_scan=True,
+        )
+        if not scope_res.authorized:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Cannot resume run {run_id}: target '{resume_target}' is no longer authorized "
+                    f"under engagement '{resume_engagement_id}' ({scope_res.authorization_status}). {scope_res.message}"
+                ),
+            )
+        bound_eng = get_engagement(scope_res.engagement_id or str(resume_engagement_id))
+        if req and req.additional_authorized_hosts:
+            for extra_host in req.additional_authorized_hosts:
+                ok_extra, reason_extra = validate_additional_authorized_host(extra_host, bound_eng)
+                if not ok_extra:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Cannot resume run {run_id}: additional host '{extra_host}' rejected: {reason_extra}",
+                    )
 
     original_provider = run.get("provider", "unknown")
     original_model = run.get("model", "unknown")
@@ -7829,23 +8129,227 @@ async def list_engagements(user: dict[str, Any] = Depends(require_viewer)):
     return list_all_engagements()
 
 
+def _detect_python_scope_reduction(
+    prev: dict[str, Any] | None,
+    next_eng: dict[str, Any],
+) -> bool:
+    """Return True if an engagement update revokes, restricts, or narrows authorized scope."""
+    next_status = str(next_eng.get("status") or "").lower().strip()
+    if next_status != "approved" or next_eng.get("owner_approval") is False:
+        return True
+    if not prev:
+        return False
+
+    prev_hosts = {
+        str(h).lower().strip() for h in (prev.get("authorized_hosts") or []) if str(h).strip()
+    }
+    next_hosts = {
+        str(h).lower().strip() for h in (next_eng.get("authorized_hosts") or []) if str(h).strip()
+    }
+    if any(h not in next_hosts for h in prev_hosts):
+        return True
+
+    prev_excl = {
+        str(x).lower().strip() for x in (prev.get("excluded_hosts") or []) if str(x).strip()
+    }
+    next_excl = {
+        str(x).lower().strip() for x in (next_eng.get("excluded_hosts") or []) if str(x).strip()
+    }
+    if any(x not in prev_excl for x in next_excl):
+        return True
+
+    prev_ports = {int(p) for p in (prev.get("allowed_ports") or []) if isinstance(p, (int, float))}
+    next_ports = {
+        int(p) for p in (next_eng.get("allowed_ports") or []) if isinstance(p, (int, float))
+    }
+    if prev_ports and any(p not in next_ports for p in prev_ports):
+        return True
+
+    from strix.core.safety.scope_validator import _parse_iso_datetime
+
+    prev_from = _parse_iso_datetime(prev.get("valid_from"))
+    next_from = _parse_iso_datetime(next_eng.get("valid_from"))
+    prev_until = _parse_iso_datetime(prev.get("valid_until"))
+    next_until = _parse_iso_datetime(next_eng.get("valid_until"))
+    if prev_from and next_from and next_from > prev_from:
+        return True
+    if prev_until and next_until and next_until < prev_until:
+        return True
+
+    auto_rank = {"prohibited": 0, "rate_limited_only": 1, "permitted_within_scope": 2}
+    prev_auto = str(prev.get("automation_policy") or "rate_limited_only").lower().strip()
+    next_auto = str(next_eng.get("automation_policy") or prev_auto).lower().strip()
+    if auto_rank.get(next_auto, 1) < auto_rank.get(prev_auto, 1):
+        return True
+
+    prev_rps = prev.get("max_requests_per_second")
+    next_rps = next_eng.get("max_requests_per_second")
+    if (
+        isinstance(prev_rps, (int, float))
+        and isinstance(next_rps, (int, float))
+        and next_rps < prev_rps
+    ):
+        return True
+
+    mode_rank = {"artifact_only": 0, "manual": 1, "controlled_local_lab": 2}
+    prev_mode = str(prev.get("engagement_mode") or "").lower().strip()
+    next_mode = str(next_eng.get("engagement_mode") or "").lower().strip()
+    if prev_mode and next_mode and mode_rank.get(next_mode, 1) < mode_rank.get(prev_mode, 1):
+        return True
+
+    prev_domains = {
+        str(d).lower().strip() for d in (prev.get("permitted_domains") or []) if str(d).strip()
+    }
+    next_domains = {
+        str(d).lower().strip() for d in (next_eng.get("permitted_domains") or []) if str(d).strip()
+    }
+    if prev_domains and next_domains and any(d not in next_domains for d in prev_domains):
+        return True
+
+    prev_restr = {
+        str(r).lower().strip() for r in (prev.get("test_restrictions") or []) if str(r).strip()
+    }
+    next_restr = {
+        str(r).lower().strip() for r in (next_eng.get("test_restrictions") or []) if str(r).strip()
+    }
+    if any(r not in prev_restr for r in next_restr):
+        return True
+
+    return (
+        prev.get("require_human_disclosure_approval") is False
+        and next_eng.get("require_human_disclosure_approval") is True
+    )
+
+
+def _cancel_active_runs_for_engagement(
+    eng_id: str, reason: str
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Terminate all active worker runs bound to eng_id, verifying subprocess exit."""
+    cancelled: list[str] = []
+    failed: list[dict[str, str]] = []
+    for active_run_id, active_run in list(_RUNS.items()):
+        if active_run.get("engagement_id") == eng_id and active_run.get("status") in (
+            "queued",
+            "running",
+        ):
+            terminated, term_detail = _terminate_run_process(active_run_id)
+            if not terminated:
+                active_run["termination_error"] = term_detail
+                active_run.setdefault("events", []).append(
+                    {
+                        "timestamp": _utc_now(),
+                        "event": "ENGAGEMENT_CANCELLATION_FAILED",
+                        "message": f"Failed to terminate active run '{active_run_id}' after engagement '{eng_id}' change ({reason}): {term_detail}",
+                    }
+                )
+                _save_run_to_disk(active_run)
+                failed.append({"run_id": active_run_id, "error": term_detail})
+                continue
+
+            active_run["status"] = "cancelled"
+            active_run["termination_reason"] = reason
+            active_run["termination_error"] = None
+            active_run["end_time"] = _utc_now()
+            active_run["completed_at"] = _utc_now()
+            active_run.setdefault("events", []).append(
+                {
+                    "timestamp": _utc_now(),
+                    "event": "ENGAGEMENT_REVOKED",
+                    "message": f"Run cancelled immediately due to engagement '{eng_id}' policy update ({reason}). {term_detail}",
+                }
+            )
+            _save_run_to_disk(active_run)
+            cancelled.append(active_run_id)
+    return (cancelled, failed)
+
+
 @app.post("/engagements")
 async def create_engagement(
     profile: dict[str, Any] = Body(...),
     user: dict[str, Any] = Depends(require_operator),
 ):
-    """Create a new authorized engagement profile."""
-    from strix.core.safety.scope_validator import register_engagement
+    """Create or update an authorized engagement profile (upsert by ID) with strict validation."""
+    from strix.core.safety.scope_validator import (
+        _host_matches_pattern,
+        _parse_iso_datetime,
+        get_engagement,
+        is_forbidden_host,
+        register_engagement,
+    )
 
-    eng_id = profile.get("id") or f"eng-{uuid.uuid4().hex[:6]}"
+    eng_id = str(profile.get("id") or f"eng-{uuid.uuid4().hex[:6]}").strip()
+    prev_eng = get_engagement(eng_id)
+
     profile["id"] = eng_id
-    profile["created_at"] = _utc_now()
-    if "owner_approval" not in profile:
+    profile.setdefault("created_at", _utc_now())
+    profile["updated_at"] = _utc_now()
+    status = str(profile.get("status") or "").lower().strip()
+    if not status:
+        owner_ok = profile.get("owner_approval") is True
+        status = "approved" if owner_ok else "draft"
+        profile["status"] = status
+    if status != "approved":
+        profile["owner_approval"] = False
+    elif "owner_approval" not in profile:
         profile["owner_approval"] = True
-    if "status" not in profile:
-        profile["status"] = "approved" if profile.get("owner_approval") else "pending"
+
+    if "out_of_scope_exclusions" in profile and "excluded_hosts" not in profile:
+        profile["excluded_hosts"] = profile["out_of_scope_exclusions"]
+    if "validFrom" in profile and "valid_from" not in profile:
+        profile["valid_from"] = profile["validFrom"]
+    if "validUntil" in profile and "valid_until" not in profile:
+        profile["valid_until"] = profile["validUntil"]
+    if "allowedPorts" in profile and "allowed_ports" not in profile:
+        profile["allowed_ports"] = profile["allowedPorts"]
+    if "authorizationRef" in profile and "authorization_ref" not in profile:
+        profile["authorization_ref"] = profile["authorizationRef"]
+
+    profile.setdefault("excluded_hosts", [])
+    if "allowed_ports" not in profile:
+        profile["allowed_ports"] = [80, 443, 3000, 3001, 5000, 8000, 8080, 8443, 8888, 9191]
+
+    # Validate forbidden hosts and in-scope vs exclusion conflicts
+    auth_hosts = [str(h).strip() for h in (profile.get("authorized_hosts") or []) if str(h).strip()]
+    excl_hosts = [str(x).strip() for x in (profile.get("excluded_hosts") or []) if str(x).strip()]
+    for h in auth_hosts:
+        forbid = is_forbidden_host(h)
+        if forbid:
+            raise HTTPException(status_code=400, detail=f"Authorized host '{h}' rejected: {forbid}")
+        for ex in excl_hosts:
+            if _host_matches_pattern(h, ex):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Scope conflict: authorized host '{h}' matches exclusion '{ex}'.",
+                )
+
+    if status == "approved":
+        if not str(profile.get("authorization_ref") or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Approved engagements require a non-empty documented 'authorization_ref'.",
+            )
+        dt_from = _parse_iso_datetime(profile.get("valid_from"))
+        dt_until = _parse_iso_datetime(profile.get("valid_until"))
+        if dt_from is None or dt_until is None or dt_until <= dt_from:
+            raise HTTPException(
+                status_code=400,
+                detail="Approved engagements require valid non-inverted ISO-8601 'valid_from' and 'valid_until' dates.",
+            )
+
     register_engagement(profile)
     _ENGAGEMENTS[eng_id] = profile
+
+    # Immediate enforcement: terminate active runs on revocation OR ANY restrictive scope reduction
+    if _detect_python_scope_reduction(prev_eng, profile):
+        cancelled_ids, failed_cancellations = _cancel_active_runs_for_engagement(
+            eng_id,
+            reason=f"engagement_scope_restricted_{status or 'updated'}",
+        )
+        if cancelled_ids or failed_cancellations:
+            profile = dict(profile)
+            profile["cancelled_runs"] = cancelled_ids
+            profile["failed_cancellations"] = failed_cancellations
+
     return profile
 
 
@@ -7854,14 +8358,31 @@ async def delete_engagement_endpoint(
     engagement_id: str,
     user: dict[str, Any] = Depends(require_operator),
 ):
-    """Delete an engagement by ID."""
+    """Delete an engagement by ID after terminating any bound active runs."""
     from strix.core.safety.scope_validator import delete_engagement
+
+    cancelled_ids, failed_cancellations = _cancel_active_runs_for_engagement(
+        engagement_id,
+        reason="engagement_deleted",
+    )
+    if failed_cancellations:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Cannot delete engagement '{engagement_id}': failed to terminate active worker run(s): "
+                + ", ".join(f"{item['run_id']} ({item['error']})" for item in failed_cancellations)
+            ),
+        )
 
     success = delete_engagement(engagement_id)
     _ENGAGEMENTS.pop(engagement_id, None)
     if not success:
         raise HTTPException(status_code=404, detail="Engagement not found or protected")
-    return {"status": "ok", "message": f"Engagement '{engagement_id}' deleted"}
+    return {
+        "status": "ok",
+        "message": f"Engagement '{engagement_id}' deleted",
+        "cancelled_runs": cancelled_ids,
+    }
 
 
 @app.post("/engagements/authorize_target")
@@ -7869,10 +8390,16 @@ async def authorize_target_endpoint(
     body: dict[str, Any] = Body(...),
     user: dict[str, Any] = Depends(require_operator),
 ):
-    """Quick-authorize an external target URL or host into an active scope engagement."""
+    """Explicitly authorize an external target URL or host with documented authorization_ref and validity window."""
     target_url = str(body.get("target_url") or body.get("target") or "").strip()
     if not target_url:
         raise HTTPException(status_code=400, detail="Target URL is required")
+    auth_ref = str(body.get("authorization_ref") or body.get("authorizationRef") or "").strip()
+    if not auth_ref:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit documented 'authorization_ref' is required before authorizing a target.",
+        )
     from urllib.parse import urlparse
 
     from strix.core.safety.scope_validator import authorize_host_scope, validate_web_target
@@ -7883,16 +8410,26 @@ async def authorize_target_endpoint(
     name = body.get("name") or f"Authorized Engagement: {host}"
     owner_approval = body.get("owner_approval", True)
 
-    profile = authorize_host_scope(
-        host=host,
-        name=name,
-        owner_approval=bool(owner_approval),
-        additional_hosts=additional if isinstance(additional, list) else [],
-    )
+    try:
+        profile = authorize_host_scope(
+            host=host,
+            name=name,
+            owner_approval=bool(owner_approval),
+            additional_hosts=additional if isinstance(additional, list) else [],
+            authorization_ref=auth_ref,
+            valid_from=body.get("valid_from") or body.get("validFrom"),
+            valid_until=body.get("valid_until") or body.get("validUntil"),
+            excluded_hosts=body.get("excluded_hosts")
+            if isinstance(body.get("excluded_hosts"), list)
+            else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     # Re-validate target immediately
     res = validate_web_target(target_url, engagement_id=profile["id"])
     return {
-        "status": "authorized",
+        "status": "authorized" if res.authorized else "rejected",
         "engagement": profile,
         "validation": {
             "authorized": res.authorized,

@@ -363,7 +363,7 @@ def test_provider_quota_blocked_and_resumability(client: TestClient):
         "duration_seconds": 45.0,
         "scenario": "web_application",
         "mode": "autonomous",
-        "target_url": "https://pentest-ground.com:4280/",
+        "target_url": "http://127.0.0.1:3000/",
         "model": "openrouter/free-model",
         "provider": "openrouter",
         "scan_mode": "quick",

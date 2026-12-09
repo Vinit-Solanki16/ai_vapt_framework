@@ -137,6 +137,23 @@ def _is_loopback_client(request: Request) -> bool:
     return client_host in ("127.0.0.1", "::1", "localhost", "testclient")
 
 
+def _load_internal_bridge_token() -> str | None:
+    """Load automatic local-first internal bridge token shared with the Node Console."""
+    env_internal = (os.getenv("AI_VAPT_INTERNAL_TOKEN") or "").strip()
+    if len(env_internal) >= 16:
+        return env_internal
+    try:
+        project_root = Path(__file__).resolve().parent.parent.parent
+        bridge_file = project_root / ".ai_vapt_state" / "internal_bridge.token"
+        if bridge_file.is_file():
+            raw = bridge_file.read_text(encoding="utf-8").strip()
+            if len(raw) >= 16:
+                return raw
+    except Exception:
+        pass
+    return None
+
+
 async def get_current_user_or_none(
     request: Request,
     bearer: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
@@ -146,6 +163,7 @@ async def get_current_user_or_none(
     admin_key = auth_data.get("admin_key")
     operator_key = auth_data.get("operator_key")
     viewer_key = auth_data.get("viewer_key")
+    internal_bridge_token = _load_internal_bridge_token()
 
     # 1. Bearer Token Authentication
     token = bearer.credentials if bearer else None
@@ -155,6 +173,12 @@ async def get_current_user_or_none(
 
     if token:
         token = token.strip()
+        if internal_bridge_token and secrets.compare_digest(token, internal_bridge_token):
+            return {
+                "user_id": "local_console_bridge",
+                "role": "admin",
+                "auth_method": "internal_bridge",
+            }
         if admin_key and secrets.compare_digest(token, admin_key):
             return {"user_id": "admin", "role": "admin", "auth_method": "bearer"}
         if operator_key and secrets.compare_digest(token, operator_key):

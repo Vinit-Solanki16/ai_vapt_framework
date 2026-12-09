@@ -1,0 +1,2942 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import AdmZip from "adm-zip";
+import {
+  buildGap1CandidateRecords,
+  buildUnifiedFinding,
+  calculateGap1ValidatedScore,
+  calculateGap1GeneralizedV2Score,
+  Gap2DecisionEngine,
+  verifyEvidenceDigest,
+  verifyEvidenceIntegrity,
+} from "./evidenceAndGap.ts";
+import {
+  redactForExternalAi,
+  validateProviderBaseUrl,
+  validateTargetAgainstEngagement,
+} from "./confidentiality.ts";
+import { analyzeSourceCodeArtifacts, safelyExpandArtifacts } from "./sourceAnalyzer.ts";
+import { analyzeBinaryAndFirmwareArtifacts } from "./binaryAnalyzer.ts";
+import { analyzeMobileArtifacts } from "./mobileAnalyzer.ts";
+import { analyzeCloudIacArtifacts, analyzeContainerArtifacts } from "./containerAndCloudAnalyzer.ts";
+import {
+  analyzeApiSpecifications,
+  analyzeDevSecOpsArtifacts,
+  compareAssessmentRuns,
+} from "./apiAndDevSecOpsAnalyzer.ts";
+import { correlateAndDeduplicateFindings } from "./correlationEngine.ts";
+import {
+  generateCsvReport,
+  generateCycloneDxSbom,
+  generateHtmlReport,
+  generateMarkdownReport,
+  generateResponsibleDisclosureDraft,
+  generateSarif210,
+} from "./reportingEngine.ts";
+import { getLabFixtureForDomain } from "./labFixtures.ts";
+import {
+  checkProviderPolicyAndBudget,
+  discoverProviderModels,
+  estimateTokenCostUsd,
+  invokeProviderChat,
+  verifyProviderToolCalling,
+} from "./aiProviderClient.ts";
+import {
+  isVersionInAffectedRange,
+  OFFLINE_ADVISORY_DB,
+} from "./advisoryDatabase.ts";
+import {
+  detectIntegratedSecurityToolsAsync,
+  runIntegratedExternalSecurityTools,
+} from "./externalToolRunner.ts";
+import { inspectDeepRuntimeReadiness } from "./readiness.ts";
+import {
+  createOperatorSession,
+  getOperatorSession,
+  isAuthStrictlyEnforced,
+  isLoopbackBindHost,
+  resolveConfiguredBindHost,
+  revokeOperatorSession,
+} from "./auth.ts";
+import fs from "node:fs";
+import http from "node:http";
+import {
+  cancelAssessmentRun,
+  cancelRunsForEngagement,
+  executeAssessment,
+  recoverInterruptedRunsOnStartup,
+  resumeAssessmentRun,
+  startAssessmentAsync,
+} from "../orchestrator.ts";
+import { captureResourceUsage, loadState, resolveRoleAiConfig, saveState } from "../store.ts";
+import {
+  buildStrixResumePayload,
+  buildStrixRunRequestPayload,
+  launchStrixGatewayRun,
+  mapStrixStatus,
+  normalizeStrixRunSnapshot,
+  pollStrixGatewayRun,
+  resumeStrixGatewayRun,
+  stopStrixGatewayRun,
+  syncEngagementToStrixGateway,
+  syncProviderToStrixGateway,
+} from "./strixBridge.ts";
+import {
+  applyEngagementPolicyToTool,
+  getSecurityToolInventory,
+  validateLabOnlyToolExecution,
+  verifyToolOnControlledLabFixture,
+} from "./toolManager.ts";
+import { importSecurityToolReport } from "./reportImporters.ts";
+import {
+  applyEngagementScopeUpdate,
+  computeEffectiveScopePreview,
+  createTriageRetestRecord,
+  duplicateEngagementProfile,
+  evaluateEngagementPolicyGate,
+  exportEngagementProfile,
+  hydrateEngagementLifecycle,
+  parseApplicationMapInput,
+  parseImportedEngagementProfile,
+  reviewDiscoveredAsset,
+  transitionEngagementStage,
+} from "./bugBountyLifecycle.ts";
+import { resolveInternalBridgeToken } from "./internalAuth.ts";
+import {
+  clearProviderCredential,
+  getProviderCredentialWithSource,
+  getVaultMode,
+  setProviderCredential,
+} from "./credentialVault.ts";
+import type { AiProviderConfig, AssessmentRun, EngagementRecord } from "../types.ts";
+
+test("GAP-1 validated research formula matches strix/core/triage/scoring.py", () => {
+  // CVSS 9.0 -> prob 0.9; HIGH quality_weight=1.0 -> 0.9 * (0.5 + 0.5*1.0) = 0.9
+  assert.equal(calculateGap1ValidatedScore({ cvssScore: 9.0, usabilityRank: "HIGH" }), 0.9);
+  // MEDIUM quality_weight=0.6 -> 0.9 * 0.8 = 0.72
+  assert.equal(calculateGap1ValidatedScore({ cvssScore: 9.0, usabilityRank: "MEDIUM" }), 0.72);
+  // LOW quality_weight=0.3 -> 0.9 * 0.65 = 0.585
+  assert.equal(calculateGap1ValidatedScore({ cvssScore: 9.0, usabilityRank: "LOW" }), 0.585);
+});
+
+test("GAP-1 separates validated algorithm from generalized v2 scoring", () => {
+  const webScore = calculateGap1GeneralizedV2Score({
+    cvssScore: 8.0,
+    confidence: 90,
+    verificationStatus: "confirmed",
+    domain: "web_vapt",
+  });
+  assert.equal(webScore.algorithm, "GAP-1-validated");
+
+  const cloudScore = calculateGap1GeneralizedV2Score({
+    cvssScore: 8.0,
+    confidence: 90,
+    verificationStatus: "confirmed",
+    domain: "cloud_iac",
+  });
+  assert.equal(cloudScore.algorithm, "GAP-1-v2-generalized");
+  assert.ok(typeof cloudScore.score === "number" && cloudScore.score > 0 && cloudScore.score <= 1);
+});
+
+test("GAP-2 bounded pivot engine tracks retries, redirects after k failures, and only counts verified pivots", () => {
+  const engine = new Gap2DecisionEngine(2);
+  engine.initialize([
+    { id: "c1", label: "Stage 1", target: "lab://a" },
+    { id: "c2", label: "Stage 2", target: "lab://b" },
+  ]);
+  assert.equal(engine.current?.id, "c1");
+  const r1 = engine.recordFailure("timeout", "tool-probe-1");
+  assert.equal(r1.pivoted, false);
+  assert.equal(engine.executedPivots, 0);
+
+  const r2 = engine.recordFailure("timeout again", "tool-probe-2");
+  assert.equal(r2.pivoted, true);
+  assert.equal(r2.nextCandidate?.id, "c2");
+  assert.equal(engine.executedPivots, 0); // Not counted until fallback tool actually executes!
+  assert.ok(engine.trace.some((e) => e.eventType === "GAP2_PIVOT"));
+
+  const verified = engine.recordPivotVerified("c1", "c2", "tool-fallback-1", "Fallback parser succeeded");
+  assert.equal(verified?.pivotExecuted, true);
+  assert.equal(engine.executedPivots, 1);
+  assert.ok(engine.trace.some((e) => e.eventType === "PIVOT_VERIFIED" && e.pivotExecuted === true));
+});
+
+test("Confidentiality engine redacts secrets, PII, and internal IPs", () => {
+  const sample =
+    'key="AKIAIOSFODNN7EXAMPLE" email=alice@corp.example ip=10.20.30.40 db=postgres://u:secretpass@192.168.1.5/db';
+  const res = redactForExternalAi(sample, {
+    redactSecretsBeforeExternalAi: true,
+    redactEmailsAndPii: true,
+    redactInternalIps: true,
+    blockSourceUploadToPaidCloud: false,
+    localOnlyForSensitiveArtifacts: false,
+  });
+  assert.ok(res.redactionCount >= 4);
+  assert.ok(!res.redactedText.includes("AKIAIOSFODNN7EXAMPLE"));
+  assert.ok(!res.redactedText.includes("alice@corp.example"));
+  assert.ok(!res.redactedText.includes("10.20.30.40"));
+  assert.ok(!res.redactedText.includes("secretpass"));
+});
+
+test("AI Provider Base URL SSRF guard blocks metadata, loopback, RFC1918, and non-HTTPS cloud URLs", () => {
+  // Cloud providers reject metadata, private IPs, localhost, and plain HTTP
+  assert.equal(validateProviderBaseUrl("http://169.254.169.254/latest/meta-data", "openai").allowed, false);
+  assert.equal(validateProviderBaseUrl("https://10.0.0.12/v1", "cloud_hosted").allowed, false);
+  assert.equal(validateProviderBaseUrl("https://127.0.0.1:8080/v1", "openrouter").allowed, false);
+  assert.equal(validateProviderBaseUrl("http://api.openai.com/v1", "openai").allowed, false);
+  assert.equal(validateProviderBaseUrl("https://user:pass@api.openai.com/v1", "openai").allowed, false);
+  assert.equal(validateProviderBaseUrl("https://api.openai.com/v1", "openai").allowed, true);
+  assert.equal(validateProviderBaseUrl("https://api.anthropic.com/v1", "anthropic").allowed, true);
+
+  // Local Ollama allows loopback only unless allowlisted
+  assert.equal(validateProviderBaseUrl("http://127.0.0.1:11434/v1", "ollama").allowed, true);
+  assert.equal(validateProviderBaseUrl("http://169.254.169.254/v1", "ollama").allowed, false);
+  assert.equal(validateProviderBaseUrl("http://10.0.0.5:11434/v1", "ollama").allowed, false);
+});
+
+test("AI provider policy enforces local-only mode, paid-cloud block, and monthly budget caps", () => {
+  const paidProvider: AiProviderConfig = {
+    id: "provider-openai",
+    name: "OpenAI API",
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+    contextWindow: 128000,
+    hasApiKey: true,
+    credentialSource: "memory",
+    isActive: true,
+    tier: "paid",
+    monthlyBudgetUsd: 5,
+    estimatedSpendUsd: 5.01,
+    totalRequests: 10,
+    totalPromptTokens: 1000,
+    totalCompletionTokens: 500,
+  };
+
+  // Budget exceeded blocks
+  const budgetGate = checkProviderPolicyAndBudget(paidProvider, {
+    redactSecretsBeforeExternalAi: true,
+    redactEmailsAndPii: true,
+    redactInternalIps: true,
+    blockSourceUploadToPaidCloud: false,
+    localOnlyForSensitiveArtifacts: false,
+  });
+  assert.equal(budgetGate.allowed, false);
+  assert.equal(budgetGate.budgetBlocked, true);
+
+  // Local-only blocks any external provider even under budget
+  const localOnlyGate = checkProviderPolicyAndBudget(
+    { ...paidProvider, estimatedSpendUsd: 0 },
+    {
+      redactSecretsBeforeExternalAi: true,
+      redactEmailsAndPii: true,
+      redactInternalIps: true,
+      blockSourceUploadToPaidCloud: false,
+      localOnlyForSensitiveArtifacts: true,
+    }
+  );
+  assert.equal(localOnlyGate.allowed, false);
+  assert.equal(localOnlyGate.confidentialityBlocked, true);
+
+  assert.equal(estimateTokenCostUsd("ollama", "local", 5000, 1000), 0);
+  assert.ok(estimateTokenCostUsd("openai", "paid", 1_000_000, 1_000_000) > 0);
+});
+
+test("Operator RBAC sessions issue, resolve, and revoke tokens cleanly in memory", () => {
+  const s = createOperatorSession("tester_admin", "admin", "bearer");
+  assert.ok(s.token.startsWith("aivapt_"));
+  assert.equal(getOperatorSession(s.token)?.role, "admin");
+  revokeOperatorSession(s.token);
+  assert.equal(getOperatorSession(s.token), null);
+});
+
+test("Fail-closed scope validator enforces SSRF metadata block, exclusions, and automation policy", () => {
+  const eng: EngagementRecord = {
+    id: "bb-test",
+    name: "Test VDP",
+    platform: "HackerOne",
+    organization: "TestOrg",
+    authorizationRef: "H1-001",
+    authorizedBy: "Lead",
+    validFrom: new Date(Date.now() - 10000).toISOString(),
+    validUntil: new Date(Date.now() + 86400000).toISOString(),
+    status: "approved",
+    inScopeAssets: ["*.staging.test.local"],
+    outOfScopeExclusions: ["admin.staging.test.local"],
+    permittedDomains: ["api_security", "bug_bounty"],
+    automationPolicy: "prohibited",
+    maxRequestsPerSecond: 1,
+    policyNotes: "",
+    requireHumanDisclosureApproval: true,
+    createdAt: new Date().toISOString(),
+  };
+
+  const ssrf = validateTargetAgainstEngagement("http://169.254.169.254/latest/meta-data/", eng);
+  assert.equal(ssrf.allowed, false);
+  assert.equal(ssrf.ssrfBlocked, true);
+
+  const excluded = validateTargetAgainstEngagement("https://admin.staging.test.local/", eng);
+  assert.equal(excluded.allowed, false);
+  assert.equal(excluded.excludedBy, "admin.staging.test.local");
+
+  const autoBlocked = validateTargetAgainstEngagement("https://api.staging.test.local/", eng, {
+    isAutomatedScan: true,
+  });
+  assert.equal(autoBlocked.allowed, false);
+
+  const allowed = validateTargetAgainstEngagement("https://api.staging.test.local/", eng, {
+    isAutomatedScan: false,
+  });
+  assert.equal(allowed.allowed, true);
+});
+
+test("Source-code SAST, secrets, SCA, SBOM, and Zip-Slip protection work end-to-end", () => {
+  const fixture = getLabFixtureForDomain("source_code");
+  const res = analyzeSourceCodeArtifacts("run-test-src", fixture.files);
+  assert.ok(res.findings.length >= 6);
+  assert.ok(res.sbomComponents.length >= 6);
+  for (const f of res.findings) {
+    assert.equal(verifyEvidenceDigest(f), true);
+  }
+
+  const zip = new AdmZip();
+  zip.addFile("safe/app.py", Buffer.from("DEBUG = True\n", "utf8"));
+  zip.addFile("xx/yy/evil.txt", Buffer.from("traversal", "utf8"));
+  const rawZipBuf = Buffer.from(zip.toBuffer());
+  const marker = Buffer.from("xx/yy/evil.txt", "utf8");
+  const malicious = Buffer.from("../../evil.txt", "utf8");
+  let idx = rawZipBuf.indexOf(marker);
+  while (idx !== -1) {
+    malicious.copy(rawZipBuf, idx);
+    idx = rawZipBuf.indexOf(marker, idx + malicious.length);
+  }
+  const expanded = safelyExpandArtifacts([{ name: "test.zip", content: rawZipBuf }]);
+  assert.equal(expanded.files.length, 1);
+  assert.ok(expanded.warnings.some((w) => w.includes("Zip-Slip")));
+});
+
+test("Binary ELF and Desktop PE static parsers detect missing hardening without execution", () => {
+  const elfFixture = getLabFixtureForDomain("binary_firmware");
+  const elfRes = analyzeBinaryAndFirmwareArtifacts("run-elf", elfFixture.files, "binary_firmware");
+  assert.equal(elfRes.binarySummaries.length, 1);
+  assert.equal(elfRes.binarySummaries[0].format, "ELF");
+  assert.equal(elfRes.binarySummaries[0].hardening.pieOrAslr, "disabled");
+  assert.equal(elfRes.binarySummaries[0].hardening.nxOrDep, "disabled");
+  assert.ok(elfRes.findings.some((f) => f.title.includes("PIE")));
+
+  const peFixture = getLabFixtureForDomain("desktop_software");
+  const peRes = analyzeBinaryAndFirmwareArtifacts("run-pe", peFixture.files, "desktop_software");
+  assert.equal(peRes.binarySummaries[0].format, "PE");
+  assert.equal(peRes.binarySummaries[0].hardening.codeSignature, "absent");
+});
+
+test("Mobile, Container, Cloud/IaC, API, and DevSecOps analyzers detect fixture findings", () => {
+  const mob = analyzeMobileArtifacts("run-mob", getLabFixtureForDomain("mobile_app").files);
+  assert.ok(mob.findings.some((f) => f.title.includes("debuggable")));
+  assert.ok(mob.findings.some((f) => f.title.includes("NSAllowsArbitraryLoads")));
+
+  const cont = analyzeContainerArtifacts("run-cont", getLabFixtureForDomain("container_supply_chain").files);
+  assert.ok(cont.findings.some((f) => f.title.includes("Root User")));
+  assert.ok(cont.findings.some((f) => f.title.includes("Docker Socket")));
+  assert.ok(cont.sbomComponents.length >= 2);
+
+  const cloud = analyzeCloudIacArtifacts("run-cloud", getLabFixtureForDomain("cloud_iac").files);
+  assert.ok(cloud.findings.some((f) => f.title.includes("0.0.0.0/0")));
+  assert.ok(cloud.findings.some((f) => f.title.includes("IAM Policy")));
+  assert.ok(cloud.findings.some((f) => f.title.includes("Privileged")));
+
+  const apiRes = analyzeApiSpecifications("run-api", getLabFixtureForDomain("api_security").files);
+  assert.ok(apiRes.findings.some((f) => f.title.includes("HTTP Server")));
+  assert.ok(apiRes.findings.some((f) => f.title.includes("GraphQL")));
+
+  const devops = analyzeDevSecOpsArtifacts("run-ci", getLabFixtureForDomain("devsecops").files);
+  assert.ok(devops.findings.some((f) => f.title.includes("write-all")));
+  assert.ok(devops.findings.some((f) => f.title.includes("Script Injection")));
+});
+
+test("Honest Dynamic Web VAPT preflight blocks when Strix Gateway/Docker unavailable, while static review labels static_review_only", async () => {
+  const readiness = await inspectDeepRuntimeReadiness();
+  // On hosts without Docker + Python 3.12 Strix Gateway, strix_dynamic MUST block honestly
+  if (!readiness.subsystems.autonomousWebVaptReady) {
+    const blocked = await executeAssessment({
+      projectName: "Dynamic Web Preflight Test",
+      domain: "web_vapt",
+      webVaptMode: "strix_dynamic",
+      engagementId: "default-local",
+      targetSummary: "http://127.0.0.1:8080/",
+    });
+    assert.equal(blocked.status, "blocked");
+    assert.equal(blocked.dynamicVerificationStatus, "gateway_unavailable");
+    assert.ok(blocked.limitations.some((l) => l.includes("Dynamic Web VAPT preflight blocked")));
+  }
+
+  // Static review is explicitly marked static_review_only (never masquerading as dynamic testing)
+  const staticRun = await executeAssessment({
+    projectName: "Static Web Review Honesty Test",
+    domain: "web_vapt",
+    webVaptMode: "static_review_only",
+    engagementId: "default-local",
+    useLabFixture: true,
+  });
+  assert.equal(staticRun.status, "completed");
+  assert.equal(staticRun.dynamicVerificationStatus, "static_review_only");
+  assert.equal(staticRun.isLabFixture, true);
+  assert.equal(staticRun.telemetry.gap2ExecutedPivots, 0);
+});
+
+test("Orchestrator records genuine GAP-2 verified pivot when a corrupted ZIP archive is provided alongside valid source", async () => {
+  const { run, completion } = await startAssessmentAsync({
+    projectName: "Corrupted Archive Pivot Test",
+    domain: "source_code",
+    engagementId: "default-local",
+    gap2PivotThreshold: 2,
+    files: [
+      { name: "corrupted_bundle.zip", content: Buffer.from("NOT_A_VALID_PKZIP_HEADER", "utf8") },
+      { name: "app.py", content: Buffer.from('eval(request.args.get("x"))\n', "utf8") },
+    ],
+  });
+  assert.equal(run.status, "running");
+  const finished = await completion;
+  assert.equal(finished.status, "completed");
+  assert.equal(finished.telemetry.gap2ExecutedPivots, 1);
+  assert.ok(finished.gap2Trace.some((t) => t.eventType === "PIVOT_VERIFIED" && t.pivotExecuted === true));
+  assert.ok(finished.findings.length >= 1);
+  assert.ok(finished.telemetry.gap1Candidates.length >= 1);
+
+  // Clean up test runs from persisted state so workspace stays tidy
+  const st = loadState();
+  st.runs = st.runs.filter(
+    (r) =>
+      ![
+        "Dynamic Web Preflight Test",
+        "Static Web Review Honesty Test",
+        "Corrupted Archive Pivot Test",
+      ].includes(r.projectName)
+  );
+});
+
+test("Reporting engine generates SARIF 2.1.0, CycloneDX 1.5 SBOM, HTML, CSV, Markdown, Disclosure, and Run Diff", () => {
+  const fixture = getLabFixtureForDomain("source_code");
+  const res = analyzeSourceCodeArtifacts("run-rep-1", fixture.files);
+  const run1: AssessmentRun = {
+    id: "run-rep-1",
+    projectName: "Test Project",
+    domain: "source_code",
+    executionKind: "lab_fixture_evaluation",
+    isLabFixture: true,
+    dynamicVerificationStatus: "not_applicable",
+    engagementId: "default-local",
+    targetSummary: fixture.targetSummary,
+    status: "completed",
+    createdAt: new Date().toISOString(),
+    completedAt: new Date().toISOString(),
+    durationMs: 50,
+    filesAnalyzed: res.filesAnalyzed,
+    bytesAnalyzed: res.bytesAnalyzed,
+    gap2PivotThreshold: 2,
+    gap2Trace: [],
+    findings: res.findings,
+    sbomComponents: res.sbomComponents,
+    binarySummaries: [],
+    untestedCategories: ["Dynamic DAST"],
+    limitations: [],
+    summaryCounts: { critical: 2, high: 2, medium: 2, low: 0, info: 0 },
+    confidentialityRedactions: 0,
+    telemetry: {
+      currentStage: "Completed",
+      progressPercent: 100,
+      activeWorkerCount: 0,
+      workers: [],
+      toolSummaries: [],
+      gap1Candidates: buildGap1CandidateRecords(res.findings),
+      gap1AlgorithmUsed: "GAP-1-v2-generalized",
+      gap2ExecutedPivots: 0,
+      gap2AttemptedProbes: 1,
+      events: [],
+      errors: [],
+      resourceUsage: captureResourceUsage(),
+      aiUsage: {
+        providerLabel: "Deterministic",
+        requests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        estimatedCostUsd: 0,
+        budgetBlocked: false,
+        confidentialityRedactions: 0,
+      },
+    },
+  };
+
+  const sarif = generateSarif210(run1) as { version: string; runs: Array<{ results: unknown[] }> };
+  assert.equal(sarif.version, "2.1.0");
+  assert.equal(sarif.runs[0].results.length, run1.findings.length);
+
+  const sbom = generateCycloneDxSbom(run1) as { bomFormat: string; specVersion: string; components: unknown[] };
+  assert.equal(sbom.bomFormat, "CycloneDX");
+  assert.equal(sbom.specVersion, "1.5");
+  assert.equal(sbom.components.length, run1.sbomComponents.length);
+
+  assert.ok(generateCsvReport(run1).includes("Evidence SHA-256"));
+  assert.ok(generateMarkdownReport(run1).includes("Security Assessment Report"));
+  assert.ok(generateHtmlReport(run1).includes("<!doctype html>"));
+  assert.ok(generateResponsibleDisclosureDraft(run1.findings[0]).includes("HUMAN REVIEW REQUIRED"));
+
+  const run2: AssessmentRun = { ...run1, id: "run-rep-2", findings: run1.findings.slice(1) };
+  const diff = compareAssessmentRuns(run1, run2);
+  assert.equal(diff.deltaSummary.resolvedCount, 1);
+  assert.equal(diff.deltaSummary.newCount, 0);
+  assert.equal(diff.deltaSummary.persistingCount, run1.findings.length - 1);
+});
+
+test("AI-VAPT 2.2: Strix bridge maps all 16 Python RunStatus states without hiding failures or partial runs", () => {
+  assert.deepEqual(mapStrixStatus("queued"), { status: "queued", isTerminal: false });
+  assert.deepEqual(mapStrixStatus("pending"), { status: "queued", isTerminal: false });
+  assert.deepEqual(mapStrixStatus("running"), { status: "running", isTerminal: false });
+  assert.deepEqual(mapStrixStatus("completed"), { status: "completed", isTerminal: true });
+  assert.deepEqual(mapStrixStatus("completed_with_findings"), { status: "completed", isTerminal: true });
+  assert.deepEqual(mapStrixStatus("finished"), { status: "completed", isTerminal: true });
+
+  for (const cancelledState of ["cancelled", "stopped", "aborted"]) {
+    const mapped = mapStrixStatus(cancelledState);
+    assert.equal(mapped.status, "cancelled");
+    assert.equal(mapped.isTerminal, true);
+  }
+  for (const blockedState of ["blocked", "provider_blocked"]) {
+    const mapped = mapStrixStatus(blockedState);
+    assert.equal(mapped.status, "blocked");
+    assert.equal(mapped.isTerminal, true);
+  }
+  for (const failedState of [
+    "failed",
+    "error",
+    "failed_infrastructure",
+    "failed_agent",
+    "interrupted",
+    "partial",
+    "paused_provider_limit",
+    "paused_execution_limit",
+  ]) {
+    const mapped = mapStrixStatus(failedState);
+    assert.equal(mapped.status, "failed", `Expected ${failedState} -> failed`);
+    assert.equal(mapped.isTerminal, true);
+  }
+});
+
+test("AI-VAPT 2.2: Strix bridge HTTP contract sends exact RunRequest, automatic local IPC auth, polls authoritative GAP-1/GAP-2 telemetry, stops cleanly, and syncs LLM settings", async () => {
+  const { token: expectedToken, source: tokenSource } = resolveInternalBridgeToken();
+  assert.ok(expectedToken.length >= 24);
+  assert.ok(["env", "strix_home", "workspace_auto", "memory_ephemeral"].includes(tokenSource));
+
+  const captured: {
+    launchPayload: Record<string, unknown> | null;
+    launchAuth: string;
+    providerHeader: string;
+    stopHit: boolean;
+    settingsSync: Record<string, unknown> | null;
+  } = {
+    launchPayload: null,
+    launchAuth: "",
+    providerHeader: "",
+    stopHit: false,
+    settingsSync: null,
+  };
+
+  const mockGateway = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const bodyStr = Buffer.concat(chunks).toString("utf8");
+      const authHeader = String(req.headers.authorization || "");
+      if (authHeader !== `Bearer ${expectedToken}`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ detail: "Unauthorized internal IPC token" }));
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/runs") {
+        captured.launchAuth = authHeader;
+        captured.providerHeader = String(req.headers["x-openrouter-api-key"] || "");
+        captured.launchPayload = JSON.parse(bodyStr || "{}") as Record<string, unknown>;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ run_id: "strix-contract-001", execution_mode: "autonomous" }));
+        return;
+      }
+
+      if (req.method === "GET" && req.url === "/runs/strix-contract-001") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            run_id: "strix-contract-001",
+            status: "completed_with_findings",
+            active_agent: "strix-web-verifier",
+            active_task: "Verifying SQL injection on /rest/products/search",
+            turns_consumed: 14,
+            max_turns: 50,
+            provider: "openrouter",
+            model: "meta-llama/llama-3.3-70b-instruct:free",
+            execution_evidence: {
+              llm_calls: 12,
+              security_tool_calls: 9,
+              has_model_participation: true,
+              has_security_execution: true,
+            },
+            progress: {
+              phase: "Verification Complete",
+              percent: 100,
+              gap1: { identified: 2, investigated: 2 },
+              gap2: { pivots: 1, attempted_probes: 3 },
+            },
+            candidates: [
+              {
+                id: "cand-sqli-1",
+                name: "SQL Injection in Product Search",
+                target: "/rest/products/search?q=",
+                severity: "critical",
+                cvss_score: 9.1,
+                usability_rank: "HIGH",
+                composite_score: 0.91,
+                state: "VALIDATED",
+                attempts: 1,
+                exploit_viable: true,
+              },
+              {
+                id: "cand-xss-2",
+                name: "Reflected XSS in Track Order",
+                target: "/#/track-result?id=",
+                severity: "medium",
+                cvss_score: 6.1,
+                usability_rank: "MEDIUM",
+                composite_score: 0.488,
+                state: "ABANDONED",
+                attempts: 2,
+              },
+            ],
+            pivot_events: [
+              {
+                timestamp: "2026-01-01T00:00:05Z",
+                event: "GAP2_PIVOT",
+                candidate_id: "cand-xss-2",
+                next_candidate: "cand-sqli-1",
+                reason: "2 failed probes triggered bounded pivot",
+                pivot_executed: true,
+                attempt: 2,
+                max_attempts: 2,
+                tool_invocation_id: "http_probe_2",
+              },
+            ],
+            findings: [
+              {
+                title: "Confirmed SQL Injection in Product Search",
+                description: "Boolean-based SQL injection confirmed against local Juice Shop fixture.",
+                severity: "critical",
+                cvss_score: 9.1,
+                confidence: 98,
+                verified: true,
+                verification_state: "VERIFIED",
+                cwe_id: "CWE-89",
+                location: "http://127.0.0.1:3001/rest/products/search",
+                parameter: "q",
+                reproducible_request: "GET /rest/products/search?q='))-- HTTP/1.1\nHost: 127.0.0.1:3001",
+                evidence: "HTTP 200 returned full product catalog including hidden items.",
+                demonstrated_impact: "Unauthorized read access to deleted and hidden database records.",
+                remediation: "Use parameterized Sequelize bindings instead of raw SQL string concatenation.",
+              },
+            ],
+          })
+        );
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/runs/strix-contract-001/stop") {
+        captured.stopHit = true;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "stopped" }));
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/settings/llm") {
+        captured.settingsSync = JSON.parse(bodyStr || "{}") as Record<string, unknown>;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise<void>((resolve) => mockGateway.listen(0, "127.0.0.1", resolve));
+  const address = mockGateway.address();
+  assert.ok(address && typeof address === "object");
+  const prevUrl = process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+  process.env.AI_VAPT_PYTHON_GATEWAY_URL = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const provider: AiProviderConfig = {
+      id: "provider-openrouter",
+      name: "OpenRouter Free",
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "meta-llama/llama-3.3-70b-instruct:free",
+      contextWindow: 128000,
+      hasApiKey: true,
+      credentialSource: "memory",
+      isActive: true,
+      tier: "free",
+      monthlyBudgetUsd: 0,
+      estimatedSpendUsd: 0,
+      totalRequests: 0,
+      totalPromptTokens: 0,
+      totalCompletionTokens: 0,
+    };
+
+    const payloadCheck = buildStrixRunRequestPayload({
+      targetUrl: "http://127.0.0.1:3001/",
+      scanMode: "quick",
+      executionMode: "autonomous",
+      gap2PivotThreshold: 3,
+      projectName: "Local Juice Shop Contract Check",
+      engagementId: "default-local",
+      maxTurns: 45,
+      provider,
+      providerApiKey: "sk-or-synthetic-test-key",
+    });
+    assert.equal(payloadCheck.mode, "autonomous");
+    assert.equal(payloadCheck.target_scope_acknowledged, true);
+    assert.equal(payloadCheck.max_attempts, 3);
+    assert.equal(payloadCheck.max_turns, 45);
+    assert.equal(payloadCheck.port, 3001);
+
+    const launched = await launchStrixGatewayRun({
+      targetUrl: "http://127.0.0.1:3001/",
+      scanMode: "quick",
+      executionMode: "autonomous",
+      gap2PivotThreshold: 2,
+      projectName: "Local Juice Shop Contract Check",
+      engagementId: "default-local",
+      provider,
+      providerApiKey: "sk-or-synthetic-test-key",
+    });
+    assert.equal(launched.ok, true);
+    assert.equal(launched.externalRunId, "strix-contract-001");
+    assert.equal(captured.launchAuth, `Bearer ${expectedToken}`);
+    assert.equal(captured.providerHeader, "sk-or-synthetic-test-key");
+    assert.equal(captured.launchPayload?.mode, "autonomous");
+    assert.equal(captured.launchPayload?.target_scope_acknowledged, true);
+
+    const polled = await pollStrixGatewayRun("strix-contract-001", "http://127.0.0.1:3001/");
+    assert.equal(polled.ok, true);
+    assert.equal(polled.status, "completed");
+    assert.equal(polled.rawStatus, "completed_with_findings");
+    assert.equal(polled.activeAgent, "strix-web-verifier");
+    assert.equal(polled.turnsConsumed, 14);
+    assert.equal(polled.maxTurns, 50);
+    assert.equal(polled.executionEvidence?.llmCalls, 12);
+    assert.equal(polled.gap1Candidates.length, 2);
+    assert.equal(polled.gap1Candidates[0].state, "VALIDATED");
+    assert.equal(polled.gap2Pivots, 1);
+    assert.equal(polled.gap2Trace[0].pivotExecuted, true);
+    assert.equal(polled.normalizedFindings.length, 1);
+    assert.equal(polled.normalizedFindings[0].parameter, "q");
+    assert.ok(polled.normalizedFindings[0].reproducibleRequest?.includes("/rest/products/search"));
+    assert.ok(polled.normalizedFindings[0].demonstratedImpact?.includes("Unauthorized read access"));
+
+    const stopped = await stopStrixGatewayRun("strix-contract-001");
+    assert.equal(stopped.ok, true);
+    assert.equal(captured.stopHit, true);
+
+    const synced = await syncProviderToStrixGateway(provider, "sk-or-synthetic-test-key", "high");
+    assert.equal(synced.synced, true);
+    assert.equal(captured.settingsSync?.reasoning_effort, "high");
+    assert.equal(captured.settingsSync?.model, "meta-llama/llama-3.3-70b-instruct:free");
+  } finally {
+    if (prevUrl === undefined) delete process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+    else process.env.AI_VAPT_PYTHON_GATEWAY_URL = prevUrl;
+    await new Promise<void>((resolve) => mockGateway.close(() => resolve()));
+  }
+});
+
+test("AI-VAPT 2.2: Local encrypted credential vault persists and clears secrets without manual master key setup", () => {
+  const mode = getVaultMode();
+  assert.ok(["env_secret", "local_keyfile"].includes(mode));
+
+  const stored = setProviderCredential("provider-test-vault", "sk-synthetic-local-vault-999", {
+    persistEncrypted: true,
+  });
+  assert.equal(stored.source, "encrypted_vault");
+
+  const loaded = getProviderCredentialWithSource("provider-test-vault");
+  assert.equal(loaded.apiKey, "sk-synthetic-local-vault-999");
+
+  clearProviderCredential("provider-test-vault");
+  const afterClear = getProviderCredentialWithSource("provider-test-vault");
+  assert.equal(afterClear.apiKey, undefined);
+});
+
+test("AI-VAPT 2.2: Defensive agent roles initialize cleanly, resolve providers, and preserve dynamic evidence in reports", () => {
+  const state = loadState();
+  assert.equal(state.agentRoles.length, 5);
+  for (const role of state.agentRoles) {
+    assert.equal(role.inheritedPolicies.enforcesEngagementScope, true);
+    assert.equal(role.inheritedPolicies.enforcesConfidentialityRedaction, true);
+    assert.equal(role.inheritedPolicies.enforcesBudgetCap, true);
+    assert.equal(role.inheritedPolicies.requiresHumanDisclosureApproval, true);
+  }
+  const resolved = resolveRoleAiConfig(state, "coordinator");
+  assert.equal(resolved.role.id, "coordinator");
+
+  const dynamicFinding = buildUnifiedFinding({
+    runId: "run-dyn-report",
+    domain: "web_vapt",
+    title: "Confirmed SQL Injection in Search",
+    description: "SQL injection verified against local lab target.",
+    severity: "critical",
+    cvssScore: 9.1,
+    confidence: 98,
+    verificationStatus: "confirmed",
+    origin: "strix_dynamic_agent",
+    cweId: "CWE-89",
+    owaspCategory: "A03:2021-Injection",
+    affectedComponent: "http://127.0.0.1:3001/rest/products/search",
+    location: "http://127.0.0.1:3001/rest/products/search",
+    excerpt: "HTTP 200 OK - 38 items returned",
+    parameter: "q",
+    reproducibleRequest: "GET /rest/products/search?q='))-- HTTP/1.1",
+    demonstratedImpact: "Dumped hidden products from SQLite table.",
+    remediation: "Use parameterized queries via ORM placeholders.",
+  });
+
+  const dynRun: AssessmentRun = {
+    id: "run-dyn-report",
+    projectName: "Dynamic Report Evidence Test",
+    domain: "web_vapt",
+    executionKind: "strix_dynamic_web",
+    isLabFixture: false,
+    dynamicVerificationStatus: "verified_dynamic",
+    engagementId: "default-local",
+    targetSummary: "http://127.0.0.1:3001/",
+    status: "completed",
+    createdAt: new Date().toISOString(),
+    completedAt: new Date().toISOString(),
+    durationMs: 1200,
+    filesAnalyzed: 0,
+    bytesAnalyzed: 0,
+    gap2PivotThreshold: 2,
+    gap2Trace: [],
+    findings: [dynamicFinding],
+    sbomComponents: [],
+    binarySummaries: [],
+    untestedCategories: [],
+    limitations: [],
+    summaryCounts: { critical: 1, high: 0, medium: 0, low: 0, info: 0 },
+    confidentialityRedactions: 0,
+    telemetry: {
+      currentStage: "Completed",
+      progressPercent: 100,
+      strixRawStatus: "completed_with_findings",
+      turnsConsumed: 12,
+      maxTurns: 50,
+      activeWorkerCount: 0,
+      workers: [],
+      toolSummaries: [],
+      gap1Candidates: buildGap1CandidateRecords([dynamicFinding]),
+      gap1AlgorithmUsed: "GAP-1-validated",
+      gap2ExecutedPivots: 1,
+      gap2AttemptedProbes: 3,
+      events: [],
+      errors: [],
+      resourceUsage: captureResourceUsage(),
+      aiUsage: {
+        providerLabel: "OpenRouter",
+        requests: 12,
+        promptTokens: 2000,
+        completionTokens: 500,
+        estimatedCostUsd: 0,
+        budgetBlocked: false,
+        confidentialityRedactions: 0,
+      },
+    },
+  };
+
+  const sarif = generateSarif210(dynRun) as {
+    runs: Array<{ tool: { driver: { version: string } }; results: Array<{ properties: Record<string, unknown> }> }>;
+  };
+  assert.equal(sarif.runs[0].tool.driver.version, "2.0.0");
+  assert.equal(sarif.runs[0].results[0].properties.parameter, "q");
+  assert.ok(String(sarif.runs[0].results[0].properties.reproducibleRequest).includes("/rest/products/search"));
+
+  const md = generateMarkdownReport(dynRun);
+  assert.ok(md.includes("AI-VAPT 2.0"));
+  assert.ok(md.includes("GET /rest/products/search?q="));
+  assert.ok(md.includes("Dumped hidden products"));
+
+  const html = generateHtmlReport(dynRun);
+  assert.ok(html.includes("GET /rest/products/search"));
+  assert.ok(html.includes("Dumped hidden products"));
+
+  const csv = generateCsvReport(dynRun);
+  assert.ok(csv.includes("Parameter"));
+  assert.ok(csv.includes("Demonstrated Impact"));
+
+  const draft = generateResponsibleDisclosureDraft(dynamicFinding);
+  assert.ok(draft.includes("GET /rest/products/search?q="));
+  assert.ok(draft.includes("Dumped hidden products"));
+});
+
+test("AI-VAPT 2.3: Login is disabled by default on trusted local 127.0.0.1, optional via env/Settings, and enforced on bare non-loopback binds", () => {
+  const savedHost = process.env.AI_VAPT_HOST;
+  const savedReq = process.env.AI_VAPT_REQUIRE_AUTH;
+  const savedPass = process.env.AI_VAPT_ADMIN_PASSCODE;
+  const savedKService = process.env.K_SERVICE;
+
+  try {
+    delete process.env.AI_VAPT_HOST;
+    delete process.env.AI_VAPT_REQUIRE_AUTH;
+    delete process.env.AI_VAPT_ADMIN_PASSCODE;
+    delete process.env.K_SERVICE;
+
+    // Default local bind is 127.0.0.1 and login is disabled by default for trusted local single-user operation
+    assert.equal(resolveConfiguredBindHost(), "127.0.0.1");
+    assert.equal(isLoopbackBindHost("127.0.0.1"), true);
+    assert.equal(isAuthStrictlyEnforced(), false);
+
+    // Optional authentication can be enforced anytime via AI_VAPT_REQUIRE_AUTH=1 or AI_VAPT_ADMIN_PASSCODE
+    process.env.AI_VAPT_REQUIRE_AUTH = "1";
+    assert.equal(isAuthStrictlyEnforced(), true);
+    delete process.env.AI_VAPT_REQUIRE_AUTH;
+    process.env.AI_VAPT_ADMIN_PASSCODE = "StrongLocalPassphrase123!";
+    assert.equal(isAuthStrictlyEnforced(), true);
+    delete process.env.AI_VAPT_ADMIN_PASSCODE;
+
+    // Bare non-loopback host bind (0.0.0.0 on LAN without explicit opt-out) enforces authentication automatically
+    process.env.AI_VAPT_HOST = "0.0.0.0";
+    assert.equal(resolveConfiguredBindHost(), "0.0.0.0");
+    assert.equal(isLoopbackBindHost("0.0.0.0"), false);
+    assert.equal(isAuthStrictlyEnforced(), true);
+  } finally {
+    if (savedHost === undefined) delete process.env.AI_VAPT_HOST;
+    else process.env.AI_VAPT_HOST = savedHost;
+    if (savedReq === undefined) delete process.env.AI_VAPT_REQUIRE_AUTH;
+    else process.env.AI_VAPT_REQUIRE_AUTH = savedReq;
+    if (savedPass === undefined) delete process.env.AI_VAPT_ADMIN_PASSCODE;
+    else process.env.AI_VAPT_ADMIN_PASSCODE = savedPass;
+    if (savedKService === undefined) delete process.env.K_SERVICE;
+    else process.env.K_SERVICE = savedKService;
+  }
+});
+
+test("AI-VAPT 2.3: Engagement sync, authoritative readiness, unmeasured telemetry honesty, original evidence hash, Python llm_usage, and resume work end-to-end", async () => {
+  const { token: expectedToken } = resolveInternalBridgeToken();
+  const captured: {
+    syncedEngagement: Record<string, unknown> | null;
+    resumedBody: Record<string, unknown> | null;
+  } = { syncedEngagement: null, resumedBody: null };
+
+  const mockGateway = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const bodyStr = Buffer.concat(chunks).toString("utf8");
+      const authHeader = String(req.headers.authorization || "");
+
+      if (req.method === "GET" && req.url === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok", version: "2.3.0" }));
+        return;
+      }
+
+      if (req.method === "GET" && req.url === "/system/readiness") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            autonomous_ready: false,
+            lightweight_ready: true,
+            components: {
+              docker_runtime: {
+                status: "blocked",
+                ready: false,
+                details: { daemon_connected: true, image_available: false },
+              },
+              python: { status: "ready", ready: true },
+              llm_provider: { status: "ready", ready: true },
+            },
+            recommendations: ["Pull sandbox image ghcr.io/usestrix/strix-sandbox:1.3.0"],
+          })
+        );
+        return;
+      }
+
+      if (authHeader !== `Bearer ${expectedToken}`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ detail: "Unauthorized" }));
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/engagements") {
+        captured.syncedEngagement = JSON.parse(bodyStr || "{}") as Record<string, unknown>;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, id: captured.syncedEngagement.id }));
+        return;
+      }
+
+      if (req.method === "GET" && req.url === "/runs/strix-unmeasured-001") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            run_id: "strix-unmeasured-001",
+            status: "paused_execution_limit",
+            turns_consumed: 20,
+            max_turns: 20,
+            llm_usage: {
+              requests: 18,
+              prompt_tokens: 14000,
+              completion_tokens: 3200,
+              total_tokens: 17200,
+              cost_usd: 0.0425,
+            },
+            candidates: [
+              {
+                id: "cand-no-cvss",
+                name: "Unscored Endpoint Candidate",
+                target: "/api/test",
+                severity: "medium",
+                state: "PENDING",
+                attempts: 0,
+              },
+            ],
+            pivot_events: [
+              {
+                event: "GAP2_ATTEMPT",
+                candidate_id: "cand-no-cvss",
+                reason: "Probe without timestamp",
+                pivot_executed: false,
+              },
+            ],
+            findings: [
+              {
+                title: "Header Exposure Without CVSS",
+                description: "Detected without numeric CVSS or confidence.",
+                severity: "low",
+                location: "http://127.0.0.1:3001/api/test",
+                evidence: "X-Powered-By: Express",
+                evidence_hash: "a".repeat(64),
+                evidence_hash_type: "authentic_sha256",
+              },
+            ],
+          })
+        );
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/runs/strix-unmeasured-001/resume") {
+        captured.resumedBody = JSON.parse(bodyStr || "{}") as Record<string, unknown>;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ run_id: "strix-unmeasured-001", status: "running" }));
+        return;
+      }
+
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise<void>((resolve) => mockGateway.listen(0, "127.0.0.1", resolve));
+  const address = mockGateway.address();
+  assert.ok(address && typeof address === "object");
+  const prevUrl = process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+  process.env.AI_VAPT_PYTHON_GATEWAY_URL = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. Authoritative Python readiness MUST govern autonomousWebVaptReady & daemon vs image separation
+    const readiness = await inspectDeepRuntimeReadiness();
+    assert.equal(readiness.subsystems.readinessSource, "python_gateway_authoritative");
+    assert.equal(readiness.subsystems.strixGatewayReachable, true);
+    assert.equal(readiness.subsystems.dockerDaemonConnected, true);
+    assert.equal(readiness.subsystems.sandboxImageAvailable, false);
+    assert.equal(readiness.subsystems.autonomousWebVaptReady, false);
+    assert.equal(readiness.subsystems.lightweightWebVaptReady, true);
+
+    // 2. Engagement sync propagates exclusions, status, and port 3001
+    const eng: EngagementRecord = {
+      id: "eng-sync-v23",
+      name: "V23 Synced Engagement",
+      platform: "Internal Authorized",
+      organization: "Lab",
+      authorizationRef: "LAB-V23",
+      authorizedBy: "Lead",
+      validFrom: new Date(Date.now() - 10000).toISOString(),
+      validUntil: new Date(Date.now() + 86400000).toISOString(),
+      status: "approved",
+      inScopeAssets: ["127.0.0.1", "localhost"],
+      outOfScopeExclusions: ["admin.local"],
+      permittedDomains: ["web_vapt"],
+      automationPolicy: "permitted_within_scope",
+      maxRequestsPerSecond: 5,
+      policyNotes: "",
+      requireHumanDisclosureApproval: true,
+      createdAt: new Date().toISOString(),
+    };
+    const syncRes = await syncEngagementToStrixGateway(eng);
+    assert.equal(syncRes.synced, true);
+    assert.equal(captured.syncedEngagement?.id, "eng-sync-v23");
+    assert.deepEqual(captured.syncedEngagement?.excluded_hosts, ["admin.local"]);
+
+    // 3. Unmeasured telemetry honesty: NO fabricated CVSS (5.0/6.5), confidence (85/65), or timestamps
+    const polled = await pollStrixGatewayRun("strix-unmeasured-001", "http://127.0.0.1:3001/");
+    assert.equal(polled.ok, true);
+    assert.equal(polled.resumable, true);
+    assert.equal(polled.gap1Candidates[0].cvssScore, null);
+    assert.equal(polled.gap1Candidates[0].compositeScore, null);
+    assert.equal(polled.gap2Trace[0].timestamp, undefined);
+    assert.equal(polled.normalizedFindings[0].cvssScore, null);
+    assert.equal(polled.normalizedFindings[0].confidence, null);
+    assert.equal(polled.normalizedFindings[0].evidenceHash, "a".repeat(64));
+    assert.equal(polled.normalizedFindings[0].evidenceHashType, "authentic_sha256");
+    assert.equal(polled.llmUsage?.measured, true);
+    assert.equal(polled.llmUsage?.promptTokens, 14000);
+    assert.equal(polled.llmUsage?.estimatedCostUsd, 0.0425);
+
+    // 4. Original evidence hash preserved alongside local envelope SHA-256 across verify + exports
+    const finding = buildUnifiedFinding({
+      runId: "run-v23-hash",
+      domain: "web_vapt",
+      title: "Header Exposure Without CVSS",
+      description: "Unmeasured CVSS finding.",
+      severity: "low",
+      cvssScore: null,
+      confidence: null,
+      verificationStatus: "unverified",
+      origin: "strix_dynamic_agent",
+      affectedComponent: "http://127.0.0.1:3001/api/test",
+      location: "http://127.0.0.1:3001/api/test",
+      excerpt: "X-Powered-By: Express",
+      originalEvidenceHash: "a".repeat(64),
+      originalEvidenceHashType: "authentic_sha256",
+      remediation: "Disable X-Powered-By header.",
+    });
+    const integrity = verifyEvidenceIntegrity(finding);
+    assert.equal(integrity.valid, true);
+    assert.equal(integrity.localEnvelopeValid, true);
+    assert.equal(integrity.originalHashPreserved, true);
+    assert.equal(integrity.originalEvidenceHash, "a".repeat(64));
+    assert.equal(integrity.originalEvidenceHashType, "authentic_sha256");
+
+    const dummyRun: AssessmentRun = {
+      id: "run-v23-hash",
+      projectName: "V23 Unmeasured & Hash Preservation",
+      domain: "web_vapt",
+      executionKind: "strix_dynamic_web",
+      isLabFixture: false,
+      dynamicVerificationStatus: "verified_dynamic",
+      engagementId: "default-local",
+      targetSummary: "http://127.0.0.1:3001/",
+      status: "completed",
+      createdAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+      durationMs: 100,
+      filesAnalyzed: 0,
+      bytesAnalyzed: 0,
+      gap2PivotThreshold: 2,
+      gap2Trace: [],
+      findings: [finding],
+      sbomComponents: [],
+      binarySummaries: [],
+      untestedCategories: [],
+      limitations: [],
+      summaryCounts: { critical: 0, high: 0, medium: 0, low: 1, info: 0 },
+      confidentialityRedactions: 0,
+      telemetry: {
+        currentStage: "Completed",
+        progressPercent: 100,
+        activeWorkerCount: 0,
+        workers: [],
+        toolSummaries: [],
+        gap1Candidates: buildGap1CandidateRecords([finding]),
+        gap1AlgorithmUsed: "GAP-1-validated",
+        gap2ExecutedPivots: 0,
+        gap2AttemptedProbes: 0,
+        events: [],
+        errors: [],
+        resourceUsage: captureResourceUsage(),
+        aiUsage: {
+          providerLabel: "OpenRouter",
+          requests: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsd: 0,
+          usageMeasured: false,
+          budgetBlocked: false,
+          confidentialityRedactions: 0,
+        },
+      },
+    };
+    const sarif = generateSarif210(dummyRun) as {
+      runs: Array<{ results: Array<{ properties: Record<string, unknown> }> }>;
+    };
+    assert.equal(sarif.runs[0].results[0].properties.originalEvidenceHash, "a".repeat(64));
+    assert.equal(sarif.runs[0].results[0].properties.originalEvidenceHashType, "authentic_sha256");
+    assert.ok(generateMarkdownReport(dummyRun).includes("CVSS:** Unmeasured"));
+    assert.ok(generateMarkdownReport(dummyRun).includes("a".repeat(64)));
+    assert.ok(generateCsvReport(dummyRun).includes("Original Evidence Hash"));
+
+    // 5. Resume bridged run via POST /runs/{id}/resume using exact Python ResumeRunRequest contract (max_turns, never extra_turns)
+    const resumeBridge = await resumeStrixGatewayRun("strix-unmeasured-001", {
+      currentMaxTurns: 20,
+      extraTurns: 15,
+    });
+    assert.equal(resumeBridge.ok, true);
+    assert.equal(captured.resumedBody?.max_turns, 35);
+    assert.equal(captured.resumedBody?.extra_turns, undefined);
+
+    // 6. Startup recovery cleanly marks orphaned local runs interrupted without losing records
+    const st = loadState();
+    st.runs.unshift({
+      ...dummyRun,
+      id: "run-orphaned-local-v23",
+      status: "running",
+      completedAt: undefined,
+      executionKind: "static_analysis",
+    });
+    saveState(st);
+    await recoverInterruptedRunsOnStartup();
+    const recovered = loadState().runs.find((r) => r.id === "run-orphaned-local-v23");
+    assert.equal(recovered?.status, "failed");
+    assert.equal(recovered?.telemetry.interruptedRecovered, true);
+
+    // Also verify resumeAssessmentRun rejects non-bridged runs cleanly
+    const badResume = await resumeAssessmentRun("run-orphaned-local-v23");
+    assert.equal(badResume.ok, false);
+
+    // Clean up test run
+    const cleanState = loadState();
+    cleanState.runs = cleanState.runs.filter((r) => r.id !== "run-orphaned-local-v23");
+    saveState(cleanState);
+  } finally {
+    if (prevUrl === undefined) delete process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+    else process.env.AI_VAPT_PYTHON_GATEWAY_URL = prevUrl;
+    await new Promise<void>((resolve) => mockGateway.close(() => resolve()));
+  }
+});
+
+test("AI-VAPT 2.3: Defensive agent roles expose honest execution bindings (not independent worker claims)", () => {
+  const state = loadState();
+  assert.equal(state.agentRoles.length, 5);
+  for (const role of state.agentRoles) {
+    assert.equal(role.executesIndependentWorker, false);
+    assert.ok(role.executionBinding.length > 0);
+    assert.ok(role.executionSummary.length > 10);
+  }
+});
+
+test("Deep SAST, Shannon-entropy secret detection, lockfile SCA, and cross-domain correlation engine", () => {
+  const files = [
+    {
+      name: "app.py",
+      content: Buffer.from(
+        [
+          "import yaml, requests",
+          "DEBUG = True",
+          "signing_token = 'a9X!kL2mQ8vP4zR7wN1cT6bY3hJ5fD0g'",
+          "def fetch_remote(request):",
+          "    return requests.get(request.args.get('url'))",
+          "def render_page(request):",
+          "    return render_template_string(request.args.get('tpl'))",
+          "def load_cfg(raw):",
+          "    return yaml.load(raw)",
+        ].join("\n"),
+        "utf8"
+      ),
+    },
+    {
+      name: "pyproject.toml",
+      content: Buffer.from(
+        '[project]\ndependencies = ["pyyaml==5.3.1", "flask==2.2.5", "urllib3==2.1.0"]\n',
+        "utf8"
+      ),
+    },
+    {
+      name: "package-lock.json",
+      content: Buffer.from(
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "node_modules/semver": { version: "7.3.8" },
+            "node_modules/qs": { version: "6.9.7" },
+          },
+        }),
+        "utf8"
+      ),
+    },
+  ];
+
+  const src = analyzeSourceCodeArtifacts("run-deep-sast", files);
+  assert.ok(src.findings.some((f) => f.cweId === "CWE-918"), "Should detect SSRF");
+  assert.ok(src.findings.some((f) => f.cweId === "CWE-1336"), "Should detect SSTI");
+  assert.ok(src.findings.some((f) => f.title.includes("High-Entropy Hardcoded Secret")), "Should detect high-entropy secret");
+  assert.ok(src.sbomComponents.some((c) => c.name === "pyyaml" && c.ecosystem === "pypi"));
+  assert.ok(src.sbomComponents.some((c) => c.name === "semver" && c.ecosystem === "npm"));
+  assert.ok(src.findings.some((f) => f.title.includes("CVE-2022-25883")), "Should flag vulnerable semver in package-lock.json");
+
+  // Duplicate findings + cross-domain correlation between pyyaml SCA and yaml.load SAST
+  const dupPlusOrig = [...src.findings, src.findings[0]];
+  const corr = correlateAndDeduplicateFindings(dupPlusOrig, src.sbomComponents, files);
+  assert.equal(corr.duplicatesMerged, 1);
+  assert.ok(corr.correlationClusters >= 2, "Should correlate pyyaml SCA with yaml.load SAST and DEBUG with criticals");
+  assert.ok(corr.findings.some((f) => f.correlationSummary && f.correlatedFindingIds && f.correlatedFindingIds.length > 0));
+});
+
+test("Deep Binary/Firmware & Mobile AXML/bplist00/native-.so security analysis", () => {
+  // 1. Firmware image containing embedded ELF header and telnetd string
+  const fwBuf = Buffer.concat([
+    Buffer.from("hsqs"),
+    Buffer.alloc(32),
+    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]),
+    Buffer.from(" /usr/sbin/telnetd -l /bin/sh http://update.internal.local/fw.bin "),
+  ]);
+  // 2. PE64 with ASLR+DEP but missing CFG (0x4000)
+  const peBuf = Buffer.alloc(300, 0);
+  peBuf[0] = 0x4d;
+  peBuf[1] = 0x5a;
+  peBuf.writeUInt32LE(64, 60);
+  peBuf.write("PE\0\0", 64, "ascii");
+  peBuf.writeUInt16LE(0x8664, 68);
+  peBuf.writeUInt16LE(0x20b, 88); // PE32+
+  peBuf.writeUInt16LE(0x0140, 88 + 70); // ASLR + NX, no GUARD_CF
+
+  const binRes = analyzeBinaryAndFirmwareArtifacts("run-deep-bin", [
+    { name: "router.squashfs", content: fwBuf },
+    { name: "client.exe", content: peBuf },
+  ]);
+  assert.ok(binRes.findings.some((f) => f.title.includes("Embedded Unencrypted ELF")));
+  assert.ok(binRes.findings.some((f) => f.title.includes("Cleartext Network Endpoint or Legacy Telnet")));
+  assert.ok(binRes.findings.some((f) => f.title.includes("Missing Control Flow Guard (CFG)")));
+
+  // 3. Mobile APK ZIP with compiled binary AXML, network_security_config trusting user CA, and embedded .so ELF without PIE
+  const zip = new AdmZip();
+  const axmlHeader = Buffer.from([0x03, 0x00, 0x08, 0x00]);
+  const utf16Strings = Buffer.from("debuggable\0usesCleartextTraffic\0android.permission.READ_SMS\0", "utf16le");
+  zip.addFile("AndroidManifest.xml", Buffer.concat([axmlHeader, utf16Strings]));
+  zip.addFile(
+    "res/xml/network_security_config.xml",
+    Buffer.from('<network-security-config><base-config><trust-anchors><certificates src="user"/></trust-anchors></base-config></network-security-config>')
+  );
+  const elfSo = Buffer.alloc(128, 0);
+  elfSo[0] = 0x7f; elfSo[1] = 0x45; elfSo[2] = 0x4c; elfSo[3] = 0x46;
+  elfSo[4] = 2; elfSo[5] = 1;
+  elfSo.writeUInt16LE(2, 16); // ET_EXEC (no PIE)
+  elfSo.writeUInt16LE(183, 18); // ARM64
+  zip.addFile("lib/arm64-v8a/libnative.so", elfSo);
+
+  const mobRes = analyzeMobileArtifacts("run-deep-mob", [
+    { name: "unsigned-app.apk", content: zip.toBuffer() },
+    {
+      name: "Info.plist",
+      content: Buffer.concat([Buffer.from("bplist00"), Buffer.from("\0NSAllowsArbitraryLoads\0get-task-allow\0")]),
+    },
+  ]);
+  assert.ok(mobRes.findings.some((f) => f.title.includes("Binary Manifest References debuggable")));
+  assert.ok(mobRes.findings.some((f) => f.title.includes("Trusts User-Installed CA")));
+  assert.ok(mobRes.findings.some((f) => f.title.includes("Unsigned Android APK")));
+  assert.ok(mobRes.findings.some((f) => f.title.includes("NSAllowsArbitraryLoads")));
+  assert.equal(mobRes.binarySummaries.length, 1);
+  assert.ok(mobRes.findings.some((f) => f.title.includes("Missing PIE / ASLR")));
+});
+
+test("Deep API BOLA/mass-assignment, GitLab CI DevSecOps, and Container/K8s IaC auditing", () => {
+  const openApiSpec = JSON.stringify({
+    openapi: "3.0.3",
+    servers: [{ url: "http://api.example.com/v1" }],
+    paths: {
+      "/users/{userId}": {
+        get: { summary: "Get user by ID" },
+        put: {
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: { type: "object", additionalProperties: true },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  const apiRes = analyzeApiSpecifications("run-deep-api", [
+    { name: "openapi.json", content: Buffer.from(openApiSpec) },
+  ]);
+  assert.ok(apiRes.findings.some((f) => f.cweId === "CWE-639"), "Should detect BOLA/IDOR candidate route");
+  assert.ok(apiRes.findings.some((f) => f.cweId === "CWE-915"), "Should detect permissive mass-assignment schema");
+
+  const gitlabCi = `
+stages: [build, security]
+build_job:
+  services:
+    - docker:dind
+  variables:
+    DOCKER_TLS_CERTDIR: ""
+  script:
+    - curl -sSL https://example.com/install.sh | bash
+sast_scan:
+  allow_failure: true
+  script:
+    - semgrep --config auto
+`;
+  const devRes = analyzeDevSecOpsArtifacts("run-deep-ci", [
+    { name: ".gitlab-ci.yml", content: Buffer.from(gitlabCi) },
+  ]);
+  assert.ok(devRes.findings.some((f) => f.title.includes("Docker-in-Docker Runs with TLS Disabled")));
+  assert.ok(devRes.findings.some((f) => f.title.includes("allow_failure: true")));
+
+  const k8sYaml = `
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: overly-broad
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["*"]
+`;
+  const iacRes = analyzeCloudIacArtifacts("run-deep-iac", [
+    { name: "rbac.yaml", content: Buffer.from(k8sYaml) },
+  ]);
+  assert.ok(iacRes.findings.some((f) => f.title.includes("Wildcard or cluster-admin")));
+
+  const composeYaml = `
+services:
+  db:
+    image: postgres:16
+    ports:
+      - "5432:5432"
+`;
+  const ctrRes = analyzeContainerArtifacts("run-deep-ctr", [
+    { name: "docker-compose.yml", content: Buffer.from(composeYaml) },
+  ]);
+  assert.ok(ctrRes.findings.some((f) => f.title.includes("Database Port Published on All Interfaces")));
+});
+
+test("SemVer advisory DB (65+ CVEs), 13-ecosystem lockfiles, multi-line taint & comment suppression", () => {
+  assert.ok(OFFLINE_ADVISORY_DB.length >= 60, `Expected >= 60 offline CVEs, got ${OFFLINE_ADVISORY_DB.length}`);
+  assert.equal(isVersionInAffectedRange("14.2.20", ">=14.0.0 <14.2.25"), true);
+  assert.equal(isVersionInAffectedRange("14.2.25", ">=14.0.0 <14.2.25"), false);
+  assert.equal(isVersionInAffectedRange("13.5.0", ">=14.0.0 <14.2.25"), false);
+
+  const multiLineTs = `
+// Example comment that must NOT trigger eval(): eval(userInput)
+# Another commented line: subprocess.run(cmd, shell=True)
+import express from "express";
+const app = express();
+const corsCfg = {
+  origin: "*",
+  credentials: true,
+};
+app.post("/api/admin/reset-users", async (req, res) => {
+  const userFilter = req.query.filter;
+  const targetUrl = req.body.webhookUrl;
+  await db.query("SELECT * FROM accounts WHERE name = " + userFilter);
+  await fetch(targetUrl);
+  res.json({ ok: true });
+});
+`;
+
+  const cargoLock = `
+[[package]]
+name = "openssl"
+version = "0.10.60"
+`;
+  const composerLock = JSON.stringify({
+    packages: [{ name: "twig/twig", version: "v3.11.0" }],
+  });
+  const gradleFile = `
+dependencies {
+    implementation "org.apache.commons:commons-text:1.9.0"
+}
+`;
+  const csprojFile = `
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="12.0.3" />
+  </ItemGroup>
+</Project>
+`;
+  const yarnLock = `
+next@^14.2.0:
+  version "14.2.10"
+`;
+
+  const res = analyzeSourceCodeArtifacts("run-v24-deep", [
+    { name: "src/routes.ts", content: Buffer.from(multiLineTs) },
+    { name: "Cargo.lock", content: Buffer.from(cargoLock) },
+    { name: "composer.lock", content: Buffer.from(composerLock) },
+    { name: "build.gradle", content: Buffer.from(gradleFile) },
+    { name: "App.csproj", content: Buffer.from(csprojFile) },
+    { name: "yarn.lock", content: Buffer.from(yarnLock) },
+  ]);
+
+  assert.ok(!res.findings.some((f) => f.title.includes("Dynamic Code Evaluation")), "Commented eval() must be ignored");
+  assert.ok(res.findings.some((f) => f.title.includes("Multi-Line Tainted Input Flowing into Dynamic SQL")));
+  assert.ok(res.findings.some((f) => f.title.includes("Multi-Line Tainted URL Variable")));
+  assert.ok(res.findings.some((f) => f.title.includes("Cross-Line Unsafe CORS Configuration")));
+  assert.ok(res.findings.some((f) => f.title.includes("Privileged Route Without Inline Auth Middleware")));
+  assert.ok(res.findings.some((f) => f.title.includes("CVE-2024-5535")), "Should match Rust openssl CVE from Cargo.lock");
+  assert.ok(res.findings.some((f) => f.title.includes("CVE-2024-45411")), "Should match PHP twig CVE from composer.lock");
+  assert.ok(res.findings.some((f) => f.title.includes("CVE-2022-42889")), "Should match Maven commons-text CVE from build.gradle");
+  assert.ok(res.findings.some((f) => f.title.includes("CVE-2024-21907")), "Should match NuGet Newtonsoft.Json CVE from .csproj");
+  assert.ok(res.findings.some((f) => f.title.includes("CVE-2025-29927")), "Should match Next.js CVE from yarn.lock");
+});
+
+test("Integrated async external CLI runner executes GNU readelf/strings with live callbacks and AbortSignal support", async () => {
+  const avail = await detectIntegratedSecurityToolsAsync(true);
+  const realElfBuf = fs.existsSync("/bin/true")
+    ? fs.readFileSync("/bin/true")
+    : Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, ...Array(56).fill(0)]);
+  const fwWithSecret = Buffer.concat([
+    Buffer.from("hsqs\x00\x00\x00\x00"),
+    Buffer.from("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestfixture\n-----END RSA PRIVATE KEY-----\n"),
+  ]);
+
+  const liveUpdates: Array<{ toolName: string; status: string }> = [];
+  const out = await runIntegratedExternalSecurityTools(
+    "run-ext-tools",
+    "binary_firmware",
+    [
+      { name: "sample.elf", content: realElfBuf },
+      { name: "router.bin", content: fwWithSecret },
+    ],
+    {
+      onToolUpdate: (summary) => {
+        liveUpdates.push({ toolName: summary.toolName, status: summary.status });
+      },
+    }
+  );
+
+  if (avail.readelf.available) {
+    assert.ok(out.executedTools.includes("GNU readelf"), "GNU readelf should actually execute");
+    assert.ok(out.toolSummaries.some((s) => s.toolName.includes("GNU readelf") && s.status === "succeeded"));
+    assert.ok(liveUpdates.some((u) => u.toolName.includes("GNU readelf") && u.status === "running"));
+    assert.ok(liveUpdates.some((u) => u.toolName.includes("GNU readelf") && u.status === "succeeded"));
+  }
+  if (avail.strings.available) {
+    assert.ok(out.executedTools.includes("GNU strings"), "GNU strings should actually execute");
+    assert.ok(
+      out.findings.some((f) => f.title.includes("GNU strings") && f.cweId === "CWE-798"),
+      "GNU strings should detect embedded private key in firmware binary"
+    );
+  }
+
+  // Pre-aborted AbortSignal must cancel immediately without executing external binaries
+  const abortController = new AbortController();
+  abortController.abort();
+  const cancelledOut = await runIntegratedExternalSecurityTools(
+    "run-ext-cancelled",
+    "binary_firmware",
+    [{ name: "sample.elf", content: realElfBuf }],
+    { signal: abortController.signal }
+  );
+  assert.equal(cancelledOut.executedTools.length, 0);
+});
+
+test("Live local OpenAI-compatible AI provider inference enforces pre-egress redaction and returns measured token usage", async () => {
+  let receivedPayload = "";
+  const mockLlm = http.createServer((req, res) => {
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        receivedPayload = body;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "chatcmpl-local-test",
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "Remediation verified: switch to parameterized SQL queries and rotate leaked credentials.",
+                },
+              },
+            ],
+            usage: { prompt_tokens: 142, completion_tokens: 28 },
+          })
+        );
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", () => resolve()));
+  const addr = mockLlm.address();
+  assert.ok(addr && typeof addr === "object");
+
+  try {
+    const rawPrompt =
+      "Triage SQLi finding for user alice@corp.local using key AKIAIOSFODNN7EXAMPLE on host 10.20.30.40.";
+    const { redactedText, redactionCount } = redactForExternalAi(rawPrompt, {
+      redactSecretsBeforeExternalAi: true,
+      redactEmailsAndPii: true,
+      redactInternalIps: true,
+      blockSourceUploadToPaidCloud: false,
+      localOnlyForSensitiveArtifacts: false,
+    });
+    assert.ok(redactionCount >= 3, "Must redact email, AWS key, and RFC1918 IP before egress");
+
+    const result = await invokeProviderChat(
+      {
+        id: "ollama-local-test",
+        name: "Local Ollama Test",
+        provider: "ollama",
+        tier: "local",
+        baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+        model: "qwen2.5-coder:7b",
+        contextWindow: 32768,
+        hasApiKey: true,
+        isActive: true,
+        monthlyBudgetUsd: 0,
+        estimatedSpendUsd: 0,
+        totalRequests: 0,
+        totalPromptTokens: 0,
+        totalCompletionTokens: 0,
+        lastStatus: "unconfigured",
+      },
+      [
+        { role: "system", content: "You are a defensive AppSec remediation assistant." },
+        { role: "user", content: redactedText },
+      ],
+      { maxTokens: 256 }
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(result.promptTokens, 142);
+    assert.equal(result.completionTokens, 28);
+    assert.ok(result.content?.includes("parameterized SQL"));
+    assert.ok(!receivedPayload.includes("AKIAIOSFODNN7EXAMPLE"), "Raw AWS key must NEVER cross network boundary");
+    assert.ok(!receivedPayload.includes("alice@corp.local"), "Raw email must NEVER cross network boundary");
+    assert.ok(!receivedPayload.includes("10.20.30.40"), "Raw internal IP must NEVER cross network boundary");
+  } finally {
+    await new Promise<void>((resolve) => mockLlm.close(() => resolve()));
+  }
+});
+
+test("AI-VAPT 2.6: Strix bridge normalizes full v1.7.1 RunStatus telemetry and exact ResumeRunRequest payload", async () => {
+  const { token: expectedToken } = resolveInternalBridgeToken();
+  const mockGateway = http.createServer((req, res) => {
+    if (String(req.headers.authorization || "") !== `Bearer ${expectedToken}`) {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && req.url === "/runs/strix-v26-rich") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          run_id: "strix-v26-rich",
+          status: "running",
+          active_agent: "injection-specialist",
+          active_task: "Verifying SQLi parameter q",
+          turns_consumed: 8,
+          max_turns: 40,
+          process_exit_code: null,
+          active_duration_seconds: 94.5,
+          wall_clock_duration_seconds: 102.0,
+          verification_states: {
+            VERIFIED: 1,
+            LIKELY: 2,
+            HARDENING_SIGNAL: 1,
+            CANDIDATE: 3,
+          },
+          open_ports: [{ port: 3001, protocol: "tcp", service: "http", banner: "Express" }],
+          scan_matrix: [{ category: "Injection", status: "active", probes: 5, findings: 1 }],
+          spider_stats: { urls_discovered: 42, forms_discovered: 6, parameters_discovered: 19, depth: 3 },
+          components: [{ name: "express", version: "4.17.1", source: "x-powered-by", cves: ["CVE-2022-24999"] }],
+          progress: {
+            phase: "Dynamic Probing",
+            candidate_completion_percent: 50,
+            category_coverage_percent: 33.3,
+            assessment_completeness_percent: 42,
+            gap1: { identified: 2, investigated: 1 },
+            gap2: { pivots: 1, attempted_probes: 4 },
+          },
+          candidates: [
+            {
+              id: "cand-v26-1",
+              name: "SQLi on /rest/products/search",
+              target: "/rest/products/search",
+              severity: "critical",
+              cvss_score: 9.1,
+              usability_rank: "HIGH",
+              composite_score: 0.91,
+              exploit_viable: true,
+              reasoning: "Unescaped SQL string interpolation observed in error response",
+              cwe_id: "CWE-89",
+              owasp_category: "A03:2021-Injection",
+              tool_selected: "sqlmap_probe",
+              tool_invocation_id: "inv-sqli-99",
+              http_status: 500,
+              state: "VALIDATED",
+              verification_state: "VERIFIED",
+              verification_result: "Extracted table metadata",
+              state_transition_reason: "Active payload confirmed SQLite error differential",
+              agent_assignment: "injection-specialist",
+              attempts: 1,
+              max_attempts: 2,
+            },
+          ],
+          pivot_events: [
+            {
+              timestamp: "2026-12-07T01:00:00Z",
+              event: "PIVOT_VERIFIED",
+              candidate_id: "cand-xss-old",
+              next_candidate: "cand-v26-1",
+              reason: "Alternative SQLi probe executed and verified",
+              pivot_executed: true,
+              tool_invocation_id: "inv-sqli-99",
+            },
+          ],
+          findings: [],
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockGateway.listen(0, "127.0.0.1", resolve));
+  const addr = mockGateway.address();
+  assert.ok(addr && typeof addr === "object");
+  const prevUrl = process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+  process.env.AI_VAPT_PYTHON_GATEWAY_URL = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const polled = await pollStrixGatewayRun("strix-v26-rich", "http://127.0.0.1:3001/");
+    assert.equal(polled.ok, true);
+    assert.equal(polled.progressMeasured, false, "percent omitted -> progressMeasured must remain false");
+    assert.equal(polled.progressPercent, 0);
+    assert.equal(polled.candidateCompletionPercent, 50);
+    assert.equal(polled.categoryCoveragePercent, 33.3);
+    assert.equal(polled.assessmentCompletenessPercent, 42);
+    assert.equal(polled.activeDurationSeconds, 94.5);
+    assert.equal(polled.verificationStates?.VERIFIED, 1);
+    assert.equal(polled.openPorts?.length, 1);
+    assert.equal(polled.openPorts?.[0].port, 3001);
+    assert.equal(polled.scanMatrix?.[0].category, "Injection");
+    assert.equal(polled.spiderStats?.routesDiscovered, 42);
+    assert.equal(polled.liveComponents?.[0].name, "express");
+
+    const cand = polled.gap1Candidates[0];
+    assert.equal(cand.exploitViable, true);
+    assert.equal(cand.toolSelected, "sqlmap_probe");
+    assert.equal(cand.toolInvocationId, "inv-sqli-99");
+    assert.equal(cand.httpStatus, 500);
+    assert.equal(cand.agentAssignment, "injection-specialist");
+    assert.ok(cand.reasoning?.includes("Unescaped SQL"));
+
+    const resumePayload = buildStrixResumePayload({
+      provider: {
+        id: "provider-openrouter",
+        name: "OpenRouter",
+        provider: "openrouter",
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "meta-llama/llama-3.3-70b-instruct:free",
+        contextWindow: 131072,
+        hasApiKey: true,
+        isActive: true,
+        tier: "free",
+        monthlyBudgetUsd: 0,
+        estimatedSpendUsd: 0,
+        totalRequests: 0,
+        totalPromptTokens: 0,
+        totalCompletionTokens: 0,
+      },
+      providerApiKey: "sk-or-test-key",
+      modelOverride: "qwen/qwen3-coder:free",
+      currentMaxTurns: 30,
+      extraTurns: 25,
+      additionalAuthorizedHosts: ["127.0.0.1"],
+    });
+    assert.equal(resumePayload.provider, "openrouter");
+    assert.equal(resumePayload.model, "qwen/qwen3-coder:free");
+    assert.equal(resumePayload.api_key, "sk-or-test-key");
+    assert.equal(resumePayload.max_turns, 55);
+    assert.equal((resumePayload as Record<string, unknown>).extra_turns, undefined);
+  } finally {
+    if (prevUrl === undefined) delete process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+    else process.env.AI_VAPT_PYTHON_GATEWAY_URL = prevUrl;
+    await new Promise<void>((resolve) => mockGateway.close(() => resolve()));
+  }
+});
+
+test("AI-VAPT 2.6: Provider model discovery and structured tool-calling verification work against local provider API", async () => {
+  let toolMode: "supported" | "unsupported" = "supported";
+  const mockProvider = http.createServer((req, res) => {
+    if (req.url === "/api/tags" && req.method === "GET") {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    if (req.url === "/v1/models" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: [
+            { id: "paid/model-alpha", context_length: 131072, pricing: { prompt: "0.000001", completion: "0.000002" } },
+            { id: "qwen/qwen3-coder:free", context_length: 65536, pricing: { prompt: "0", completion: "0" } },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (toolMode === "supported") {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "tool_calls",
+                message: {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      id: "call_1",
+                      type: "function",
+                      function: { name: "ping_security_check", arguments: '{"status":"ready"}' },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 45, completion_tokens: 12 },
+          })
+        );
+      } else {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: { role: "assistant", content: "ready" },
+              },
+            ],
+            usage: { prompt_tokens: 40, completion_tokens: 4 },
+          })
+        );
+      }
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockProvider.listen(0, "127.0.0.1", () => resolve()));
+  const addr = mockProvider.address();
+  assert.ok(addr && typeof addr === "object");
+
+  try {
+    const provider: AiProviderConfig = {
+      id: "ollama-discovery-test",
+      name: "Local Ollama Discovery",
+      provider: "ollama",
+      tier: "local",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "qwen/qwen3-coder:free",
+      contextWindow: 65536,
+      hasApiKey: true,
+      isActive: true,
+      monthlyBudgetUsd: 0,
+      estimatedSpendUsd: 0,
+      totalRequests: 0,
+      totalPromptTokens: 0,
+      totalCompletionTokens: 0,
+    };
+
+    const disc = await discoverProviderModels(provider);
+    assert.equal(disc.ok, true);
+    assert.equal(disc.models.length, 2);
+    assert.equal(disc.models[0].id, "qwen/qwen3-coder:free");
+    assert.equal(disc.models[0].free, true);
+
+    const tcSupported = await verifyProviderToolCalling(provider);
+    assert.equal(tcSupported.ok, true);
+    assert.equal(tcSupported.supported, true);
+    assert.equal(tcSupported.toolCallObserved, true);
+
+    toolMode = "unsupported";
+    const tcUnsupported = await verifyProviderToolCalling(provider);
+    assert.equal(tcUnsupported.ok, true);
+    assert.equal(tcUnsupported.supported, false);
+    assert.equal(tcUnsupported.toolCallObserved, false);
+  } finally {
+    await new Promise<void>((resolve) => mockProvider.close(() => resolve()));
+  }
+});
+
+test("AI-VAPT 2.7: Multi-runtime Security Tool Manager probes 19 tools, parses Dockerfile.sandbox, runs live lab-fixture self-verification, and enforces lab-only guard", async () => {
+  const inv = await getSecurityToolInventory(true);
+  assert.equal(inv.tools.length, 19);
+  assert.equal(inv.sandboxRecipeParsed, true);
+
+  const readelf = inv.tools.find((t) => t.id === "readelf");
+  const strings = inv.tools.find((t) => t.id === "strings");
+  const nuclei = inv.tools.find((t) => t.id === "nuclei");
+  const sqlmap = inv.tools.find((t) => t.id === "sqlmap");
+  const burp = inv.tools.find((t) => t.id === "burp_suite");
+  assert.ok(readelf && strings && nuclei && sqlmap && burp);
+
+  // Availability is separated from permission
+  assert.equal(readelf.permissionState, "permitted_static");
+  assert.equal(nuclei.sandboxRecipeDeclared, true);
+  assert.equal(nuclei.permissionState, "lab_only");
+  assert.equal(sqlmap.permissionState, "import_only");
+  assert.equal(burp.permissionState, "import_only");
+
+  // Controlled local synthetic lab fixture verification for installed host binaries
+  if (readelf.hostInstalled) {
+    const vReadelf = await verifyToolOnControlledLabFixture("readelf");
+    assert.equal(vReadelf.ok, true);
+    assert.equal(vReadelf.status, "verified_in_lab");
+  }
+  if (strings.hostInstalled) {
+    const vStrings = await verifyToolOnControlledLabFixture("strings");
+    assert.equal(vStrings.ok, true);
+    assert.equal(vStrings.status, "verified_in_lab");
+  }
+
+  // Lab-only active execution guard negative & positive checks
+  const labEng: EngagementRecord = {
+    id: "lab-guard-test",
+    name: "Local Lab",
+    platform: "Internal Authorized",
+    organization: "Local",
+    authorizationRef: "LAB-01",
+    authorizedBy: "Operator",
+    validFrom: "2025-01-01T00:00:00Z",
+    validUntil: "2030-01-01T00:00:00Z",
+    status: "approved",
+    engagementMode: "controlled_local_lab",
+    inScopeAssets: ["127.0.0.1", "localhost"],
+    outOfScopeExclusions: [],
+    permittedDomains: ["web_vapt"],
+    automationPolicy: "permitted_within_scope",
+    maxRequestsPerSecond: 10,
+    policyNotes: "Local lab only",
+    requireHumanDisclosureApproval: true,
+    createdAt: "2026-01-01T00:00:00Z",
+  };
+
+  assert.equal(
+    validateLabOnlyToolExecution({
+      toolId: "nuclei",
+      targetUrl: "http://127.0.0.1:3001/",
+      engagementMode: "controlled_local_lab",
+    }).allowed,
+    true
+  );
+  assert.equal(
+    validateLabOnlyToolExecution({
+      toolId: "nuclei",
+      targetUrl: "https://example.com/",
+      engagementMode: "controlled_local_lab",
+    }).allowed,
+    false
+  );
+  assert.equal(
+    validateLabOnlyToolExecution({
+      toolId: "sqlmap",
+      targetUrl: "http://127.0.0.1:3001/",
+      engagementMode: "controlled_local_lab",
+    }).allowed,
+    false
+  );
+  assert.equal(
+    validateLabOnlyToolExecution({
+      toolId: "nuclei",
+      targetUrl: "http://127.0.0.1:3001/",
+      engagementMode: "controlled_local_lab",
+      flags: ["--os-shell"],
+    }).allowed,
+    false
+  );
+  assert.equal(
+    validateLabOnlyToolExecution({
+      toolId: "nuclei",
+      targetUrl: "http://127.0.0.1:3001/",
+      engagementMode: "artifact_only",
+    }).allowed,
+    false
+  );
+});
+
+test("AI-VAPT 2.7: Defensive report importers parse all 12 formats, reject XXE, redact secrets, and keep imported findings unverified & assets unapproved", () => {
+  const secretToken = "ghp_1234567890abcdef1234567890abcdef1234";
+
+  // 1. Nuclei JSONL + secret redaction
+  const rNuclei = importSecurityToolReport({
+    format: "nuclei_jsonl",
+    sourceFileName: "nuclei.jsonl",
+    runId: "import-test-1",
+    content: JSON.stringify({
+      "template-id": "exposed-env",
+      info: { name: "Exposed Env", severity: "high", description: `Leaked ${secretToken}`, classification: { "cwe-id": ["CWE-200"] } },
+      host: "http://127.0.0.1:3001",
+      "matched-at": "http://127.0.0.1:3001/.env",
+    }),
+  });
+  assert.equal(rNuclei.findings.length, 1);
+  assert.equal(rNuclei.findings[0].origin, "imported_tool_report");
+  assert.equal(rNuclei.findings[0].verificationStatus, "unverified");
+  assert.ok(!rNuclei.findings[0].description.includes(secretToken));
+  assert.ok(rNuclei.redactionsApplied >= 1);
+
+  // 2. ZAP JSON
+  const rZapJson = importSecurityToolReport({
+    format: "zap_json",
+    sourceFileName: "zap.json",
+    runId: "import-test-2",
+    content: JSON.stringify({
+      site: [{
+        "@name": "http://127.0.0.1:3001",
+        alerts: [{ name: "Missing Anti-CSRF Tokens", riskcode: "2", cweid: "352", desc: "Form lacks CSRF token", instances: [{ uri: "http://127.0.0.1:3001/profile", method: "POST" }] }],
+      }],
+    }),
+  });
+  assert.equal(rZapJson.findings.length, 1);
+  assert.equal(rZapJson.applicationMapEntries.length, 1);
+
+  // 3. ZAP XML + XXE rejection
+  const rZapXml = importSecurityToolReport({
+    format: "zap_xml",
+    sourceFileName: "zap.xml",
+    runId: "import-test-3",
+    content: `<OWASPZAPReport><site name="http://127.0.0.1:3001"><alerts><alertitem><name>X-Frame-Options Missing</name><riskcode>1</riskcode><cweid>1021</cweid><desc>Missing header</desc><uri>http://127.0.0.1:3001/</uri></alertitem></alerts></site></OWASPZAPReport>`,
+  });
+  assert.equal(rZapXml.findings.length, 1);
+  assert.throws(() =>
+    importSecurityToolReport({
+      format: "zap_xml",
+      sourceFileName: "xxe.xml",
+      runId: "import-test-xxe",
+      content: `<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><OWASPZAPReport>&xxe;</OWASPZAPReport>`,
+    })
+  );
+
+  // 4. Subfinder TXT -> always UNAPPROVED
+  const rSub = importSecurityToolReport({
+    format: "subfinder",
+    sourceFileName: "subs.txt",
+    runId: "import-test-4",
+    content: "api.staging.acme-lab.local\nportal.staging.acme-lab.local\n",
+  });
+  assert.equal(rSub.discoveredAssets.length, 2);
+  assert.ok(rSub.discoveredAssets.every((a) => a.approvalStatus === "unapproved"));
+
+  // 5. ffuf JSON
+  const rFfuf = importSecurityToolReport({
+    format: "ffuf_json",
+    sourceFileName: "ffuf.json",
+    runId: "import-test-5",
+    content: JSON.stringify({ results: [{ url: "http://127.0.0.1:3001/admin/status", status: 200, length: 420 }] }),
+  });
+  assert.equal(rFfuf.applicationMapEntries.length, 1);
+
+  // 6. Nmap XML
+  const rNmap = importSecurityToolReport({
+    format: "nmap_xml",
+    sourceFileName: "nmap.xml",
+    runId: "import-test-6",
+    content: `<nmaprun><host><address addr="127.0.0.1" addrtype="ipv4"/><ports><port protocol="tcp" portid="3001"><state state="open"/><service name="http" product="Express"/></port></ports></host></nmaprun>`,
+  });
+  assert.equal(rNmap.openPorts.length, 1);
+  assert.equal(rNmap.openPorts[0].port, 3001);
+
+  // 7. sqlmap defensive summary
+  const rSqlmap = importSecurityToolReport({
+    format: "sqlmap_summary",
+    sourceFileName: "sqlmap.log",
+    runId: "import-test-7",
+    content: "URL: http://127.0.0.1:3001/items?id=1\nParameter: id (GET)\nType: boolean-based blind\nTitle: AND boolean-based blind\n",
+  });
+  assert.equal(rSqlmap.findings.length, 1);
+  assert.equal(rSqlmap.findings[0].verificationStatus, "unverified");
+
+  // 8. Ghidra SARIF
+  const rGhidra = importSecurityToolReport({
+    format: "ghidra_sarif_json",
+    sourceFileName: "ghidra.sarif",
+    runId: "import-test-8",
+    content: JSON.stringify({
+      version: "2.1.0",
+      runs: [{
+        tool: { driver: { name: "Ghidra Headless" } },
+        results: [{
+          ruleId: "GHIDRA-STRCPY",
+          level: "error",
+          message: { text: "Unbounded strcpy call in parse_header" },
+          locations: [{ physicalLocation: { artifactLocation: { uri: "firmware.elf" } } }],
+        }],
+      }],
+    }),
+  });
+  assert.equal(rGhidra.findings.length, 1);
+
+  // 9. httpx JSONL
+  const rHttpx = importSecurityToolReport({
+    format: "httpx_jsonl",
+    sourceFileName: "httpx.jsonl",
+    runId: "import-test-9",
+    content: JSON.stringify({ url: "http://127.0.0.1:3001/api", host: "127.0.0.1", status_code: 200, title: "API" }),
+  });
+  assert.equal(rHttpx.applicationMapEntries.length, 1);
+
+  // 10. Katana JSONL
+  const rKatana = importSecurityToolReport({
+    format: "katana_jsonl",
+    sourceFileName: "katana.jsonl",
+    runId: "import-test-10",
+    content: JSON.stringify({ request: { method: "GET", endpoint: "http://127.0.0.1:3001/search?q=test" } }),
+  });
+  assert.equal(rKatana.applicationMapEntries.length, 1);
+  assert.deepEqual(rKatana.applicationMapEntries[0].parameters, ["q"]);
+
+  // 11. Burp XML
+  const rBurp = importSecurityToolReport({
+    format: "burp_xml",
+    sourceFileName: "burp.xml",
+    runId: "import-test-11",
+    content: `<issues><issue><name>Reflected Input</name><host>127.0.0.1</host><path>/search</path><severity>Medium</severity><issueDetail>Reflected query param</issueDetail></issue></issues>`,
+  });
+  assert.equal(rBurp.findings.length, 1);
+
+  // 12. Caido / HAR
+  const rHar = importSecurityToolReport({
+    format: "caido_har",
+    sourceFileName: "capture.har",
+    runId: "import-test-12",
+    content: JSON.stringify({
+      log: {
+        entries: [{
+          request: {
+            method: "POST",
+            url: "http://127.0.0.1:3001/api/login?next=/home",
+            headers: [{ name: "Authorization", value: "Bearer supersecret.jwt.token" }],
+          },
+          response: { status: 200 },
+        }],
+      },
+    }),
+  });
+  assert.equal(rHar.applicationMapEntries.length, 1);
+  assert.ok(rHar.redactionsApplied >= 1);
+});
+
+test("AI-VAPT 2.7: 8-Stage Bug Bounty lifecycle enforces fail-closed policy, explicit asset approval, OpenAPI/GraphQL mapping, and triage tracking", () => {
+  const baseEng: EngagementRecord = hydrateEngagementLifecycle({
+    id: "bb-lifecycle-test",
+    name: "Acme VDP",
+    platform: "HackerOne",
+    organization: "Acme",
+    authorizationRef: "H1-2026-99",
+    authorizedBy: "Lead",
+    validFrom: "2025-01-01T00:00:00Z",
+    validUntil: "2030-01-01T00:00:00Z",
+    status: "approved",
+    inScopeAssets: ["staging.acme-lab.local"],
+    outOfScopeExclusions: ["prod.acme-lab.local"],
+    permittedDomains: ["api_security", "bug_bounty"],
+    automationPolicy: "prohibited",
+    maxRequestsPerSecond: 1,
+    policyNotes: "Artifact review only",
+    requireHumanDisclosureApproval: true,
+    createdAt: "2026-01-01T00:00:00Z",
+  });
+
+  assert.equal(baseEng.lifecycleStages?.length, 8);
+  assert.equal(baseEng.engagementMode, "artifact_only");
+
+  // Fail-closed policy gate blocks revoked & expired engagements
+  assert.equal(evaluateEngagementPolicyGate({ ...baseEng, status: "revoked" }).allowed, false);
+  assert.equal(
+    evaluateEngagementPolicyGate({ ...baseEng, validUntil: "2020-01-01T00:00:00Z" }).allowed,
+    false
+  );
+
+  // Skip without reason is rejected
+  const skipRejected = transitionEngagementStage({
+    engagement: baseEng,
+    stageId: "asset_inventory",
+    nextStatus: "skipped",
+    actor: "operator",
+    note: "",
+  });
+  assert.equal(skipRejected.ok, false);
+  assert.ok(skipRejected.error);
+
+  // Explicit asset approval promotes to inScopeAssets while blocking cloud metadata IP
+  baseEng.discoveredAssets = [
+    {
+      id: "ast-1",
+      asset: "api.staging.acme-lab.local",
+      assetType: "subdomain",
+      provenance: "subfinder",
+      approvalStatus: "unapproved",
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: "ast-meta",
+      asset: "169.254.169.254",
+      assetType: "ip",
+      provenance: "untrusted",
+      approvalStatus: "unapproved",
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  // Approving without a documented authorization note must fail closed (AI-VAPT 3.0 parity)
+  const unapprovedNoNote = reviewDiscoveredAsset({
+    engagement: baseEng,
+    assetId: "ast-1",
+    decision: "approved",
+    reviewedBy: "Analyst",
+  });
+  assert.equal(unapprovedNoNote.ok, false);
+  assert.match(unapprovedNoNote.error || "", /authorization note/i);
+
+  const approvedRes = reviewDiscoveredAsset({
+    engagement: baseEng,
+    assetId: "ast-1",
+    decision: "approved",
+    reviewedBy: "Analyst",
+    authorizationNote: "Approved under SOW #2026-01",
+  });
+  assert.equal(approvedRes.ok, true);
+  assert.ok(baseEng.inScopeAssets.includes("api.staging.acme-lab.local"));
+
+  const metaBlocked = reviewDiscoveredAsset({
+    engagement: baseEng,
+    assetId: "ast-meta",
+    decision: "approved",
+    reviewedBy: "Analyst",
+    authorizationNote: "Attempted override",
+  });
+  assert.equal(metaBlocked.ok, false);
+  assert.ok(metaBlocked.error);
+
+  // OpenAPI & GraphQL application mapping + coverage unknowns
+  const parsedOpenApi = parseApplicationMapInput({
+    content: JSON.stringify({
+      openapi: "3.0.3",
+      servers: [{ url: "https://staging.acme-lab.local" }],
+      paths: { "/api/v1/users/{id}": { get: { parameters: [{ name: "id", in: "path" }] } } },
+    }),
+    sourceLabel: "openapi.json",
+  });
+  assert.equal(parsedOpenApi.entries.length, 1);
+  assert.equal(parsedOpenApi.entries[0].path, "/api/v1/users/{id}");
+  assert.ok(parsedOpenApi.unknowns.length >= 1);
+
+  const parsedGql = parseApplicationMapInput({
+    content: `type Query { user(id: ID!): String }\ntype Mutation { updateRole(role: String!): Boolean }`,
+    sourceLabel: "schema.graphql",
+    defaultHost: "staging.acme-lab.local",
+  });
+  assert.equal(parsedGql.entries.length, 2);
+
+  // Triage/retest record creation
+  const triage = createTriageRetestRecord({
+    title: "IDOR on /api/v1/users/{id}",
+    status: "retest_pending",
+    programTicketRef: "H1-4421",
+    notes: "Vendor deployed hotfix v2.4.1",
+  });
+  assert.equal(triage.status, "retest_pending");
+  assert.equal(triage.programTicketRef, "H1-4421");
+});
+
+test("AI-VAPT 2.7: Strix bridge extracts authoritative agentHierarchy and preserves >30 GAP-1 candidates without truncation", () => {
+  const manyCandidates = Array.from({ length: 32 }, (_, idx) => ({
+    id: `cand-${idx + 1}`,
+    title: `Candidate Vector #${idx + 1}`,
+    severity: "medium",
+    cvss_score: 6.5,
+    composite_score: Number((0.95 - idx * 0.01).toFixed(3)),
+    usability_rank: "MEDIUM",
+    state: idx === 0 ? "ABANDONED" : idx === 1 ? "VALIDATED" : "PENDING",
+    endpoint: `/api/item/${idx + 1}`,
+  }));
+
+  const snap = normalizeStrixRunSnapshot({
+    run_id: "strix-v27-test",
+    status: "running",
+    agents: [
+      { id: "coord-0", name: "Root Coordinator", role: "coordinator", status: "running", model: "qwen3-coder", turns: 8 },
+      { id: "recon-1", parent_id: "coord-0", name: "Recon Specialist", role: "recon", status: "completed", turns: 4, findings_count: 2 },
+    ],
+    candidates: manyCandidates,
+    gap2_events: [
+      { event_type: "PIVOT_VERIFIED", candidate_id: "cand-1", to_candidate_id: "cand-2", pivot_executed: true, detail: "Verified fallback tool execution" },
+    ],
+  });
+
+  assert.equal(snap.gap1Candidates.length, 32);
+  assert.equal(snap.agentHierarchy?.length, 2);
+  assert.equal(snap.agentHierarchy?.[0].source, "strix_authoritative");
+  assert.equal(snap.agentHierarchy?.[1].parentId, "coord-0");
+  assert.ok(snap.events.every((e) => Boolean(e.eventId)));
+});
+
+test("AI-VAPT 2.8: Fail-closed scope validity dates, archived status, port limits, and exclusion precedence", () => {
+  const baseEng: EngagementRecord = hydrateEngagementLifecycle({
+    id: "eng-v28-dates",
+    name: "Acme V2.8 Program",
+    platform: "HackerOne",
+    organization: "Acme Corp",
+    authorizationRef: "H1-2026-V28",
+    authorizedBy: "Lead Sec",
+    status: "approved",
+    engagementMode: "artifact_only",
+    validFrom: "2025-01-01T00:00:00.000Z",
+    validUntil: "2030-12-31T23:59:59.000Z",
+    inScopeAssets: ["staging.acme-lab.local", "*.app.acme-lab.local"],
+    outOfScopeExclusions: ["prod.acme-lab.local", "payments.app.acme-lab.local"],
+    allowedPorts: [80, 443, 8443],
+    permittedDomains: ["web_vapt", "api_security", "bug_bounty"],
+    automationPolicy: "rate_limited_only",
+    maxRequestsPerSecond: 3,
+    requireHumanDisclosureApproval: true,
+    policyNotes: "Strict staging scope only",
+    createdAt: "2025-01-01T00:00:00.000Z",
+  });
+
+  // 1. Valid port succeeds, unpermitted port fails closed
+  const okPort = validateTargetAgainstEngagement("https://staging.acme-lab.local:8443/api", baseEng, {
+    isAutomatedScan: true,
+  });
+  assert.equal(okPort.allowed, true);
+  const badPort = validateTargetAgainstEngagement("https://staging.acme-lab.local:9999/api", baseEng, {
+    isAutomatedScan: true,
+  });
+  assert.equal(badPort.allowed, false);
+  assert.match(badPort.reason, /port 9999/i);
+
+  // 2. Missing, malformed, inverted, future, expired dates & archived status all fail closed
+  const malformedEng = { ...baseEng, validUntil: "not-a-date" };
+  assert.equal(evaluateEngagementPolicyGate(malformedEng).allowed, false);
+  assert.equal(
+    validateTargetAgainstEngagement("https://staging.acme-lab.local/", malformedEng, { isAutomatedScan: false }).allowed,
+    false
+  );
+
+  const invertedEng = {
+    ...baseEng,
+    validFrom: "2028-01-01T00:00:00.000Z",
+    validUntil: "2027-01-01T00:00:00.000Z",
+  };
+  assert.equal(evaluateEngagementPolicyGate(invertedEng).allowed, false);
+  assert.equal(
+    validateTargetAgainstEngagement("https://staging.acme-lab.local/", invertedEng, { isAutomatedScan: false }).allowed,
+    false
+  );
+
+  const archivedEng: EngagementRecord = { ...baseEng, status: "archived" };
+  assert.equal(evaluateEngagementPolicyGate(archivedEng).allowed, false);
+  assert.equal(
+    validateTargetAgainstEngagement("https://staging.acme-lab.local/", archivedEng, { isAutomatedScan: false }).allowed,
+    false
+  );
+
+  // 3. Stage 2 asset approval MUST NEVER override an exclusion
+  baseEng.discoveredAssets = [
+    {
+      id: "ast-excl-conflict",
+      asset: "payments.app.acme-lab.local",
+      assetType: "subdomain",
+      provenance: "subfinder",
+      approvalStatus: "unapproved",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+  ];
+  const blockedApproval = reviewDiscoveredAsset({
+    engagement: baseEng,
+    assetId: "ast-excl-conflict",
+    decision: "approved",
+    reviewedBy: "Operator",
+    authorizationNote: "Attempting exclusion override",
+  });
+  assert.equal(blockedApproval.ok, false);
+  assert.match(blockedApproval.error || "", /exclusion/i);
+  assert.ok(!baseEng.inScopeAssets.includes("payments.app.acme-lab.local"));
+});
+
+test("AI-VAPT 2.8: Editable scope updates enforce documented authorization on expansion, duplicate/import/export, and preview", async () => {
+  const eng: EngagementRecord = hydrateEngagementLifecycle({
+    id: "eng-v28-edit",
+    name: "Editable Scope Test",
+    platform: "Bugcrowd",
+    organization: "Beta Labs",
+    authorizationRef: "BC-9901",
+    authorizedBy: "CISO",
+    status: "approved",
+    engagementMode: "artifact_only",
+    validFrom: "2025-01-01T00:00:00.000Z",
+    validUntil: "2030-06-01T00:00:00.000Z",
+    inScopeAssets: ["staging.beta.local"],
+    outOfScopeExclusions: ["billing.beta.local"],
+    allowedPorts: [80, 443],
+    permittedDomains: ["api_security", "source_code"],
+    automationPolicy: "prohibited",
+    maxRequestsPerSecond: 2,
+    requireHumanDisclosureApproval: true,
+    policyNotes: "Initial policy",
+    createdAt: "2025-01-01T00:00:00.000Z",
+  });
+
+  // Expanding scope without authorizationNote is rejected fail-closed
+  const blockedExpand = applyEngagementScopeUpdate(eng, {
+    inScopeAssets: ["staging.beta.local", "api.beta.local"],
+    actor: "Analyst",
+  });
+  assert.equal(blockedExpand.ok, false);
+  assert.match(blockedExpand.error || "", /authorization note/i);
+
+  // Conflict between inScopeAssets and outOfScopeExclusions is rejected
+  const conflictRes = applyEngagementScopeUpdate(eng, {
+    inScopeAssets: ["staging.beta.local", "billing.beta.local"],
+    actor: "Analyst",
+    authorizationNote: "Attempting conflict",
+  });
+  assert.equal(conflictRes.ok, false);
+  assert.match(conflictRes.error || "", /conflict|exclusion/i);
+
+  // Documented expansion succeeds and records audit trail
+  const okExpand = applyEngagementScopeUpdate(eng, {
+    inScopeAssets: ["staging.beta.local", "api.beta.local"],
+    allowedPorts: [80, 443, 8080],
+    actor: "Lead Analyst",
+    authorizationNote: "SOW Addendum #2026-08",
+  });
+  assert.equal(okExpand.ok, true);
+  assert.ok(eng.inScopeAssets.includes("api.beta.local"));
+  assert.ok((eng.scopeHistory?.length || 0) >= 1);
+
+  // Duplicate creates a DRAFT copy
+  const dup = duplicateEngagementProfile(eng, {
+    name: "Editable Scope Test (Q3 Clone)",
+    actor: "Lead Analyst",
+  });
+  assert.equal(dup.status, "draft");
+  assert.notEqual(dup.id, eng.id);
+
+  // Export & re-import enters safely as DRAFT
+  const exported = exportEngagementProfile(eng);
+  assert.equal(exported.schema, "ai-vapt-scope-profile/v3.0");
+  const imported = parseImportedEngagementProfile(exported, "Importer");
+  assert.equal(imported.ok, true);
+  assert.equal(imported.engagement?.status, "draft");
+  assert.deepEqual(imported.engagement?.allowedPorts, [80, 443, 8080]);
+
+  // Effective scope preview
+  const preview = computeEffectiveScopePreview(eng);
+  assert.equal(preview.policyAllowed, true);
+  assert.equal(preview.validityWindow.isActiveNow, true);
+  assert.equal(preview.authorizedAssetCount, 2);
+
+  // Verify cancelRunsForEngagement resolves cleanly with structured result
+  const cancelled = await cancelRunsForEngagement(eng.id, "Immediate revocation test");
+  assert.ok(Array.isArray(cancelled.cancelledRunIds));
+  assert.ok(Array.isArray(cancelled.failedCancellationRunIds));
+});
+
+test("AI-VAPT 2.8: Tool Manager engagement policy restrictions, honest sandbox probe status, and Strix systemMetrics", async () => {
+  const prohibitedEng: EngagementRecord = hydrateEngagementLifecycle({
+    id: "eng-v28-prohibited",
+    name: "Static Only Program",
+    platform: "Independent VDP",
+    organization: "Gamma",
+    authorizationRef: "VDP-STATIC",
+    authorizedBy: "Owner",
+    status: "approved",
+    engagementMode: "artifact_only",
+    validFrom: "2025-01-01T00:00:00.000Z",
+    validUntil: "2030-01-01T00:00:00.000Z",
+    inScopeAssets: ["staging.gamma.local"],
+    outOfScopeExclusions: [],
+    allowedPorts: [80, 443],
+    permittedDomains: ["source_code"],
+    automationPolicy: "prohibited",
+    maxRequestsPerSecond: 1,
+    requireHumanDisclosureApproval: true,
+    policyNotes: "No automated active probing",
+    createdAt: "2025-01-01T00:00:00.000Z",
+  });
+
+  const inventory = await getSecurityToolInventory(false, prohibitedEng);
+  assert.equal(inventory.summary.total, 19);
+  assert.equal(inventory.evaluatedEngagementId, prohibitedEng.id);
+  assert.ok(
+    [
+      "probed_verified",
+      "not_probed_docker_offline",
+      "not_probed_image_missing",
+      "probe_failed",
+    ].includes(inventory.sandboxProbeStatus)
+  );
+
+  // Active web scanner (nuclei) must be policy-restricted under automationPolicy=prohibited
+  const nuclei = inventory.tools.find((t) => t.id === "nuclei");
+  assert.ok(nuclei);
+  assert.equal(nuclei?.policyRestricted, true);
+  assert.ok(nuclei?.policyRestrictionReason);
+
+  // Static analyzer (readelf) must NOT be blocked by active-probing prohibition
+  const readelf = inventory.tools.find((t) => t.id === "readelf");
+  assert.ok(readelf);
+  assert.equal(readelf?.policyRestricted, false);
+
+  // Direct unit check on applyEngagementPolicyToTool
+  const evaluatedNuclei = applyEngagementPolicyToTool(nuclei!, prohibitedEng);
+  assert.equal(evaluatedNuclei.policyRestricted, true);
+
+  // Verify functional fixture verification sets functionallyVerified=true when readelf is installed
+  if (readelf?.hostInstalled) {
+    const verifyRes = await verifyToolOnControlledLabFixture("readelf");
+    assert.equal(verifyRes.ok, true);
+    assert.equal(verifyRes.verificationKind, "functional_fixture");
+    assert.equal(verifyRes.functionallyVerified, true);
+  }
+
+  // Verify Strix bridge normalizes agent_hierarchy_source & system_metrics
+  const snap = normalizeStrixRunSnapshot({
+    run_id: "strix-v28-metrics",
+    status: "running",
+    agent_hierarchy_source: "strix_agents_json",
+    system_metrics: {
+      cpu_utilization_percent: 42.5,
+      memory_utilization_percent: 61.2,
+      memory_used_mb: 9800,
+      memory_total_mb: 16384,
+      load_average_1m: 1.7,
+    },
+    agents: [
+      { id: "root", name: "Coordinator", role: "coordinator", status: "running", turns: 3 },
+    ],
+  });
+  assert.equal(snap.agentHierarchySource, "strix_authoritative");
+  assert.equal(snap.systemMetrics?.cpuUtilizationPercent, 42.5);
+  assert.equal(snap.systemMetrics?.memoryUtilizationPercent, 61.2);
+  assert.equal(snap.systemMetrics?.memoryTotalMb, 16384);
+});
+
+test("AI-VAPT 3.0 (Defect 1): Failed engagement sync blocks both startAssessmentAsync and resumeAssessmentRun without dispatching /runs", async () => {
+  let runsCreateHits = 0;
+  let runsResumeHits = 0;
+  let engagementSyncHits = 0;
+
+  const mockGateway = http.createServer((req, res) => {
+    const url = req.url || "";
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "GET" && url === "/health") {
+      res.statusCode = 200;
+      res.end(JSON.stringify({ status: "healthy", docker_available: true, sandbox_image_available: true }));
+      return;
+    }
+    if (req.method === "GET" && url === "/system/readiness") {
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          overall_status: "ready",
+          lightweight_ready: true,
+          autonomous_ready: true,
+          components: {
+            docker_runtime: {
+              available: true,
+              details: {
+                daemon_connected: true,
+                image_available: true,
+              },
+            },
+          },
+          actionable_recommendations: [],
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && url === "/engagements") {
+      engagementSyncHits += 1;
+      res.statusCode = 500;
+      res.end(JSON.stringify({ detail: "Simulated engagement sync rejection" }));
+      return;
+    }
+    if (req.method === "POST" && url === "/runs") {
+      runsCreateHits += 1;
+      res.statusCode = 200;
+      res.end(JSON.stringify({ run_id: "should-never-dispatch", status: "running" }));
+      return;
+    }
+    if (req.method === "POST" && url.endsWith("/resume")) {
+      runsResumeHits += 1;
+      res.statusCode = 200;
+      res.end(JSON.stringify({ run_id: "should-never-resume", status: "running" }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ detail: "Not found" }));
+  });
+
+  await new Promise<void>((resolve) => mockGateway.listen(0, "127.0.0.1", () => resolve()));
+  const addr = mockGateway.address();
+  assert.ok(addr && typeof addr === "object");
+  const prevGatewayUrl = process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+  process.env.AI_VAPT_PYTHON_GATEWAY_URL = `http://127.0.0.1:${addr.port}`;
+
+  const originalState = JSON.parse(JSON.stringify(loadState()));
+  const testEngId = "eng-v30-sync-fail";
+  const pausedRunId = "run-v30-resume-sync-fail";
+  try {
+    const state = loadState();
+    state.engagements.unshift(
+      hydrateEngagementLifecycle({
+        id: testEngId,
+        name: "Sync Failure Test Lab",
+        platform: "Internal Authorized",
+        organization: "Local",
+        authorizationRef: "LAB-V30-SYNC-001",
+        authorizedBy: "Lead",
+        status: "approved",
+        engagementMode: "controlled_local_lab",
+        validFrom: "2020-01-01T00:00:00.000Z",
+        validUntil: "2099-01-01T00:00:00.000Z",
+        inScopeAssets: ["127.0.0.1"],
+        outOfScopeExclusions: [],
+        allowedPorts: [3001],
+        permittedDomains: ["web_vapt"],
+        automationPolicy: "permitted_within_scope",
+        maxRequestsPerSecond: 5,
+        requireHumanDisclosureApproval: true,
+        policyNotes: "Local lab sync test",
+        createdAt: new Date().toISOString(),
+      })
+    );
+    state.runs.unshift({
+      id: pausedRunId,
+      projectName: "Paused Bridged Web Run",
+      domain: "web_vapt",
+      executionKind: "strix_lightweight_web",
+      isLabFixture: false,
+      dynamicVerificationStatus: "gateway_unavailable",
+      engagementId: testEngId,
+      targetSummary: "http://127.0.0.1:3001/",
+      status: "cancelled",
+      createdAt: new Date().toISOString(),
+      durationMs: 1000,
+      filesAnalyzed: 0,
+      bytesAnalyzed: 0,
+      gap2PivotThreshold: 2,
+      gap2Trace: [],
+      findings: [],
+      sbomComponents: [],
+      binarySummaries: [],
+      untestedCategories: [],
+      limitations: [],
+      summaryCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+      confidentialityRedactions: 0,
+      telemetry: {
+        currentStage: "Paused",
+        progressPercent: 40,
+        activeWorkerCount: 0,
+        workers: [],
+        toolSummaries: [],
+        gap1Candidates: [],
+        gap1AlgorithmUsed: "none",
+        gap2ExecutedPivots: 0,
+        gap2AttemptedProbes: 0,
+        events: [],
+        errors: [],
+        resourceUsage: captureResourceUsage(),
+        aiUsage: {
+          providerLabel: "none",
+          requests: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsd: 0,
+          budgetBlocked: false,
+          confidentialityRedactions: 0,
+          usageMeasured: false,
+        },
+        strixExternalRunId: "ext-sync-fail-1",
+        resumable: true,
+      },
+    });
+    saveState(state);
+
+    // 1. startAssessmentAsync MUST block before dispatching POST /runs
+    const started = await startAssessmentAsync({
+      domain: "web_vapt",
+      engagementId: testEngId,
+      projectName: "Sync Fail Dispatch Check",
+      targetSummary: "http://127.0.0.1:3001/",
+      webVaptMode: "strix_lightweight",
+    });
+
+    const finalRun = await started.completion;
+    assert.ok(finalRun);
+    assert.equal(finalRun.status, "blocked");
+    assert.equal(finalRun.telemetry.terminationReason, "engagement_sync_failed");
+    assert.ok(engagementSyncHits >= 1);
+    assert.equal(runsCreateHits, 0, "POST /runs must NEVER be called after failed engagement sync");
+
+    // 2. resumeAssessmentRun MUST also block before dispatching POST /runs/:id/resume
+    const resumeRes = await resumeAssessmentRun(pausedRunId);
+    assert.equal(resumeRes.ok, false);
+    assert.match(resumeRes.error || "", /synchroniz/i);
+    assert.equal(runsResumeHits, 0, "POST /runs/:id/resume must NEVER be called after failed engagement sync");
+  } finally {
+    if (prevGatewayUrl === undefined) {
+      delete process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+    } else {
+      process.env.AI_VAPT_PYTHON_GATEWAY_URL = prevGatewayUrl;
+    }
+    saveState(originalState);
+    await new Promise<void>((resolve) => mockGateway.close(() => resolve()));
+  }
+});
+
+test("AI-VAPT 3.0 (Defect 3): Failed remote worker termination prevents false cancelled status in cancelAssessmentRun and cancelRunsForEngagement", async () => {
+  let stopHits = 0;
+  const mockGateway = http.createServer((req, res) => {
+    const url = req.url || "";
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "POST" && url.endsWith("/stop")) {
+      stopHits += 1;
+      res.statusCode = 500;
+      res.end(JSON.stringify({ detail: "Worker PID 9999 survived SIGKILL" }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ detail: "Not found" }));
+  });
+
+  await new Promise<void>((resolve) => mockGateway.listen(0, "127.0.0.1", () => resolve()));
+  const addr = mockGateway.address();
+  assert.ok(addr && typeof addr === "object");
+  const prevGatewayUrl = process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+  process.env.AI_VAPT_PYTHON_GATEWAY_URL = `http://127.0.0.1:${addr.port}`;
+
+  const originalState = JSON.parse(JSON.stringify(loadState()));
+  const engId = "eng-v30-term-fail";
+  const runId = "run-v30-term-fail";
+  try {
+    const state = loadState();
+    state.runs.unshift({
+      id: runId,
+      projectName: "Stubborn Worker Run",
+      domain: "web_vapt",
+      executionKind: "strix_dynamic_web",
+      isLabFixture: false,
+      dynamicVerificationStatus: "verified_dynamic",
+      engagementId: engId,
+      targetSummary: "http://127.0.0.1:3001/",
+      status: "running",
+      createdAt: new Date().toISOString(),
+      durationMs: 2500,
+      filesAnalyzed: 0,
+      bytesAnalyzed: 0,
+      gap2PivotThreshold: 2,
+      gap2Trace: [],
+      findings: [],
+      sbomComponents: [],
+      binarySummaries: [],
+      untestedCategories: [],
+      limitations: [],
+      summaryCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+      confidentialityRedactions: 0,
+      telemetry: {
+        currentStage: "Running",
+        progressPercent: 50,
+        activeWorkerCount: 1,
+        workers: [],
+        toolSummaries: [],
+        gap1Candidates: [],
+        gap1AlgorithmUsed: "none",
+        gap2ExecutedPivots: 0,
+        gap2AttemptedProbes: 0,
+        events: [],
+        errors: [],
+        resourceUsage: captureResourceUsage(),
+        aiUsage: {
+          providerLabel: "none",
+          requests: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsd: 0,
+          budgetBlocked: false,
+          confidentialityRedactions: 0,
+          usageMeasured: false,
+        },
+        strixExternalRunId: "ext-stubborn-worker-1",
+      },
+    });
+    saveState(state);
+
+    // 1. Direct cancellation must report failure honestly and NOT mark run cancelled
+    const cancelRes = await cancelAssessmentRun(runId);
+    assert.equal(cancelRes.ok, false);
+    assert.equal(cancelRes.terminationFailed, true);
+    assert.equal(cancelRes.status, "cancellation_failed");
+    assert.match(cancelRes.error || "", /survived SIGKILL/i);
+    assert.equal(loadState().runs.find((r) => r.id === runId)?.status, "running");
+
+    // 2. Engagement-wide revocation cancellation must record failedCancellationRunIds and NOT falsely mark cancelled
+    const engCancelRes = await cancelRunsForEngagement(engId, "Scope revoked");
+    assert.equal(engCancelRes.cancelledRunIds.length, 0);
+    assert.equal(engCancelRes.failedCancellationRunIds.length, 1);
+    assert.equal(engCancelRes.failedCancellationRunIds[0].runId, runId);
+    assert.equal(loadState().runs.find((r) => r.id === runId)?.status, "running");
+    assert.ok(stopHits >= 2);
+  } finally {
+    if (prevGatewayUrl === undefined) {
+      delete process.env.AI_VAPT_PYTHON_GATEWAY_URL;
+    } else {
+      process.env.AI_VAPT_PYTHON_GATEWAY_URL = prevGatewayUrl;
+    }
+    saveState(originalState);
+    await new Promise<void>((resolve) => mockGateway.close(() => resolve()));
+  }
+});
+
+test("AI-VAPT 3.0 (Defect 4): applyEngagementScopeUpdate detects every restrictive policy change and enforces documented auth on all permissive expansions", () => {
+  const makeBase = (): EngagementRecord =>
+    hydrateEngagementLifecycle({
+      id: "eng-v30-policy-matrix",
+      name: "Policy Matrix Program",
+      platform: "HackerOne",
+      organization: "Delta Corp",
+      authorizationRef: "H1-V30-MAT",
+      authorizedBy: "CISO",
+      status: "approved",
+      engagementMode: "controlled_local_lab",
+      validFrom: "2024-01-01T00:00:00.000Z",
+      validUntil: "2030-12-31T23:59:59.000Z",
+      inScopeAssets: ["app.delta.local", "api.delta.local"],
+      outOfScopeExclusions: ["admin.delta.local"],
+      allowedPorts: [80, 443, 8443],
+      permittedDomains: ["web_vapt", "api_security", "source_code"],
+      automationPolicy: "permitted_within_scope",
+      maxRequestsPerSecond: 10,
+      testRestrictions: ["no_dos"],
+      requireHumanDisclosureApproval: false,
+      policyNotes: "Full baseline",
+      createdAt: "2024-01-01T00:00:00.000Z",
+    });
+
+  const restrictiveCases: Array<{ label: string; patch: Parameters<typeof applyEngagementScopeUpdate>[1] }> = [
+    { label: "status -> revoked", patch: { status: "revoked", actor: "Lead" } },
+    { label: "status -> archived", patch: { status: "archived", actor: "Lead" } },
+    { label: "removed inScopeAsset", patch: { inScopeAssets: ["app.delta.local"], actor: "Lead" } },
+    { label: "added exclusion", patch: { outOfScopeExclusions: ["admin.delta.local", "auth.delta.local"], actor: "Lead" } },
+    { label: "removed port", patch: { allowedPorts: [80, 443], actor: "Lead" } },
+    { label: "removed permittedDomain", patch: { permittedDomains: ["web_vapt", "api_security"], actor: "Lead" } },
+    { label: "narrowed validFrom (later)", patch: { validFrom: "2025-06-01T00:00:00.000Z", actor: "Lead" } },
+    { label: "narrowed validUntil (earlier)", patch: { validUntil: "2029-01-01T00:00:00.000Z", actor: "Lead" } },
+    { label: "tightened automationPolicy", patch: { automationPolicy: "rate_limited_only", actor: "Lead" } },
+    { label: "prohibited automationPolicy", patch: { automationPolicy: "prohibited", actor: "Lead" } },
+    { label: "lowered maxRequestsPerSecond", patch: { maxRequestsPerSecond: 2, actor: "Lead" } },
+    { label: "tightened engagementMode", patch: { engagementMode: "artifact_only", actor: "Lead" } },
+    { label: "added testRestrictions", patch: { testRestrictions: ["no_dos", "no_bruteforce"], actor: "Lead" } },
+    { label: "enabled requireHumanDisclosureApproval", patch: { requireHumanDisclosureApproval: true, actor: "Lead" } },
+  ];
+
+  for (const tc of restrictiveCases) {
+    const eng = makeBase();
+    const res = applyEngagementScopeUpdate(eng, tc.patch);
+    assert.equal(res.ok, true, `Expected ${tc.label} to succeed: ${res.error}`);
+    assert.equal(res.scopeReducedOrRevoked, true, `Expected ${tc.label} to set scopeReducedOrRevoked=true`);
+  }
+
+  // Permissive expansions without authorizationNote must fail closed
+  const permissivePatches: Array<{ label: string; patch: Parameters<typeof applyEngagementScopeUpdate>[1] }> = [
+    { label: "validFrom earlier", patch: { validFrom: "2023-01-01T00:00:00.000Z", actor: "Lead" } },
+    { label: "removed testRestrictions", patch: { testRestrictions: [], actor: "Lead" } },
+    { label: "disabled human disclosure approval", patch: { requireHumanDisclosureApproval: false, actor: "Lead" } },
+  ];
+  for (const tc of permissivePatches) {
+    const eng = makeBase();
+    eng.requireHumanDisclosureApproval = true;
+    const res = applyEngagementScopeUpdate(eng, tc.patch);
+    assert.equal(res.ok, false, `Expected permissive change "${tc.label}" without authorizationNote to fail closed`);
+    assert.match(res.error || "", /authorization note/i);
+  }
+});
+
+test("AI-VAPT 3.0 (Defects 5 & 6): Strict Node validity parity (authorizationRef, inScopeAssets, empty allowedPorts) and Stage 2 asset exclusion reduction", () => {
+  const validEng: EngagementRecord = hydrateEngagementLifecycle({
+    id: "eng-v30-parity",
+    name: "Strict Parity Program",
+    platform: "Internal Authorized",
+    organization: "Epsilon",
+    authorizationRef: "SOW-EPS-2026",
+    authorizedBy: "CISO",
+    status: "approved",
+    engagementMode: "controlled_local_lab",
+    validFrom: "2024-01-01T00:00:00.000Z",
+    validUntil: "2030-01-01T00:00:00.000Z",
+    inScopeAssets: ["staging.epsilon.local"],
+    outOfScopeExclusions: [],
+    allowedPorts: [80, 443],
+    permittedDomains: ["web_vapt", "api_security"],
+    automationPolicy: "permitted_within_scope",
+    maxRequestsPerSecond: 5,
+    requireHumanDisclosureApproval: true,
+    policyNotes: "Parity checks",
+    createdAt: "2024-01-01T00:00:00.000Z",
+  });
+
+  // Missing authorizationRef must fail closed
+  assert.equal(
+    validateTargetAgainstEngagement("https://staging.epsilon.local/", { ...validEng, authorizationRef: "   " }).allowed,
+    false
+  );
+  // Empty inScopeAssets must fail closed
+  assert.equal(
+    validateTargetAgainstEngagement("https://staging.epsilon.local/", { ...validEng, inScopeAssets: [] }).allowed,
+    false
+  );
+  // Explicit empty allowedPorts: [] must fail closed
+  const emptyPortsRes = validateTargetAgainstEngagement("https://staging.epsilon.local/", {
+    ...validEng,
+    allowedPorts: [],
+  });
+  assert.equal(emptyPortsRes.allowed, false);
+  assert.match(emptyPortsRes.reason, /allowedPorts/i);
+
+  // Stage 2 asset exclusion signals scopeReduced=true and removes host from inScopeAssets
+  validEng.discoveredAssets = [
+    {
+      id: "ast-excl-1",
+      asset: "staging.epsilon.local",
+      assetType: "domain",
+      provenance: "inventory",
+      approvalStatus: "approved",
+      createdAt: "2025-01-01T00:00:00.000Z",
+    },
+  ];
+  const exclRes = reviewDiscoveredAsset({
+    engagement: validEng,
+    assetId: "ast-excl-1",
+    decision: "excluded",
+    reviewedBy: "Lead",
+    notes: "Moved to production",
+  });
+  assert.equal(exclRes.ok, true);
+  assert.equal(exclRes.scopeReduced, true);
+  assert.ok(!validEng.inScopeAssets.includes("staging.epsilon.local"));
+  assert.ok(validEng.outOfScopeExclusions.includes("staging.epsilon.local"));
+});
+
+
+
+
+

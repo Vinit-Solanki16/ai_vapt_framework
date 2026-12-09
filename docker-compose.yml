@@ -1,0 +1,88 @@
+# AI-VAPT 2.0 Local-First Platform Compose Configuration
+# Runs BOTH the Operations Console (port 3000) and the local Python 3.12
+# Strix Gateway (port 8000) with automatic shared internal IPC auth.
+# Optional DinD/socket sandbox execution:
+#   docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d
+# Optional lab target:
+#   docker compose --profile lab up -d (OWASP Juice Shop on 3001).
+
+services:
+  strix-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    container_name: ai-vapt-strix-gateway
+    mem_limit: 4g
+    ports:
+      - "127.0.0.1:${STRIX_WEB_PORT:-8000}:8000"
+    environment:
+      STRIX_WEB_HOST: "0.0.0.0"
+      STRIX_WEB_PORT: "8000"
+      DOCKER_HOST: "${DOCKER_HOST:-}"
+      AI_VAPT_INTERNAL_TOKEN: "${AI_VAPT_INTERNAL_TOKEN:-}"
+      STRIX_IMAGE: "${STRIX_IMAGE:-ghcr.io/usestrix/strix-sandbox:1.3.0}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      LLM_API_BASE: "${LLM_API_BASE:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ai_vapt_state:/app/.ai_vapt_state
+      - strix_runs:/app/strix_runs
+    restart: unless-stopped
+
+  ai-vapt-console:
+    build:
+      context: .
+      dockerfile: Dockerfile.console
+    container_name: ai-vapt-console
+    mem_limit: 2g
+    depends_on:
+      strix-gateway:
+        condition: service_healthy
+    ports:
+      - "${AI_VAPT_HOST:-127.0.0.1}:${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      AI_VAPT_HOST: "0.0.0.0"
+      AI_VAPT_PYTHON_GATEWAY_URL: "${AI_VAPT_PYTHON_GATEWAY_URL:-http://strix-gateway:8000}"
+      AI_VAPT_INTERNAL_TOKEN: "${AI_VAPT_INTERNAL_TOKEN:-}"
+      AI_VAPT_MAX_CONCURRENT_RUNS: "${AI_VAPT_MAX_CONCURRENT_RUNS:-2}"
+      AI_VAPT_REQUIRE_AUTH: "${AI_VAPT_REQUIRE_AUTH:-0}"
+      AI_VAPT_ADMIN_PASSCODE: "${AI_VAPT_ADMIN_PASSCODE:-}"
+      AI_VAPT_VAULT_SECRET: "${AI_VAPT_VAULT_SECRET:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}"
+      LLM_API_BASE: "${LLM_API_BASE:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ai_vapt_state:/app/.ai_vapt_state
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/v2/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  juice-shop-lab:
+    profiles: ["lab"]
+    image: "${JUICE_SHOP_IMAGE:-bkimminich/juice-shop}"
+    container_name: juice-shop
+    mem_limit: 1g
+    ports:
+      - "127.0.0.1:${JUICE_SHOP_PORT:-3001}:3000"
+    restart: unless-stopped
+
+volumes:
+  ai_vapt_state:
+  strix_runs:

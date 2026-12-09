@@ -298,6 +298,11 @@ class RunStatus(BaseModel):
     category_coverage_percent: float | int | None = None
     assessment_completeness_percent: float | int | None = None
     termination_reason: str | None = None
+    llm_usage: dict[str, Any] | None = None
+    agents: list[dict[str, Any]] = Field(default_factory=list)
+    agent_graph: dict[str, Any] | None = None
+    agent_hierarchy: list[dict[str, Any]] = Field(default_factory=list)
+    system_metrics: dict[str, Any] | None = None
 
 
 class TargetValidateRequest(BaseModel):

@@ -1,0 +1,5 @@
+{
+  "name": "AI-VAPT 2.0 — Unified Application Security Assessment Platform",
+  "description": "Unified AI-powered application security assessment platform covering Web, API, Bug Bounty governance, Source-Code SAST/SCA/SBOM, Desktop, Mobile, Binary hardening, Container, Cloud/IaC, and DevSecOps security.",
+  "requestFramePermissions": []
+}

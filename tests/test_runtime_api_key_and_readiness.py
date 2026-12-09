@@ -407,7 +407,7 @@ def test_assessment_creation_uses_validated_runtime_credential(
         run_res = client.post(
             "/runs",
             json={
-                "target_url": "http://127.0.0.1:4280",
+                "target_url": "http://127.0.0.1:3000",
                 "mode": "autonomous",
                 "target_scope_acknowledged": True,
                 "assessor_provider": "openrouter",

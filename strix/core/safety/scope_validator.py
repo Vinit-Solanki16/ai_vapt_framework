@@ -17,6 +17,7 @@ import socket
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -28,16 +29,259 @@ logger = logging.getLogger("strix.core.safety.scope")
 NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
 ENGAGEMENT_FILE = Path.home() / ".strix" / "engagements.json"
 
+FORBIDDEN_METADATA_HOSTS = frozenset(
+    {
+        "169.254.169.254",
+        "metadata.google.internal",
+        "metadata.azure.internal",
+        "metadata.aws.internal",
+        "100.100.100.200",
+    }
+)
+
 _BUILTIN_ENGAGEMENTS: dict[str, dict[str, Any]] = {
     "default-local": {
         "id": "default-local",
         "name": "Local Lab Environment",
+        "authorization_ref": "LOCAL-LAB-BUILTIN-001",
         "authorized_hosts": ["localhost", "127.0.0.1", "::1", "host.docker.internal"],
-        "allowed_ports": [80, 443, 3000, 5000, 8000, 8080, 8888, 9191],
+        "excluded_hosts": ["169.254.169.254", "metadata.google.internal"],
+        "allowed_ports": [80, 443, 3000, 3001, 5000, 8000, 8080, 8888, 9191],
+        "valid_from": "2020-01-01T00:00:00Z",
+        "valid_until": "2099-12-31T23:59:59Z",
+        "automation_policy": "permitted_within_scope",
+        "max_requests_per_second": 5,
         "owner_approval": True,
         "status": "approved",
     }
 }
+
+
+def is_forbidden_host(host: str) -> str | None:
+    """Return a rejection reason if host targets forbidden cloud metadata or protected namespaces."""
+    nhost = str(host or "").lower().strip().rstrip(".")
+    if "://" in nhost:
+        nhost = (urlparse(nhost).hostname or nhost).lower().strip().rstrip(".")
+    if ":" in nhost and not nhost.startswith("[") and nhost.count(":") == 1:
+        nhost = nhost.split(":", 1)[0]
+    if not nhost:
+        return "Empty host."
+    if nhost in FORBIDDEN_METADATA_HOSTS:
+        return f"Cloud metadata endpoint '{nhost}' is strictly prohibited."
+    if nhost.endswith(".gov") or nhost.endswith(".mil"):
+        return f"Protected namespace host '{nhost}' (.gov/.mil) is strictly prohibited."
+    try:
+        ip_obj = _unwrap_nat64(ipaddress.ip_address(nhost.strip("[]")))
+        if str(ip_obj) == "169.254.169.254" or ip_obj.is_link_local:
+            return f"Link-local or cloud metadata address '{ip_obj}' is strictly prohibited."
+    except ValueError:
+        pass
+    return None
+
+
+def _host_matches_pattern(host: str, pattern: str) -> bool:
+    nhost = str(host).lower().strip()
+    npat = str(pattern).lower().strip()
+    if not nhost or not npat:
+        return False
+    if "://" in npat:
+        npat = (urlparse(npat).hostname or npat).lower().strip()
+    if ":" in npat and not npat.startswith("[") and npat.count(":") == 1:
+        npat = npat.split(":", 1)[0]
+    if npat.startswith("*."):
+        suffix = npat[2:]
+        return nhost == suffix or nhost.endswith(f".{suffix}")
+    return nhost == npat or nhost.endswith(f".{npat}")
+
+
+def _is_host_excluded(host: str, engagement: dict[str, Any] | None) -> str | None:
+    if not engagement:
+        return None
+    exclusions = engagement.get("excluded_hosts") or engagement.get("out_of_scope_exclusions") or []
+    for raw_excl in exclusions:
+        excl = str(raw_excl).strip()
+        if excl and _host_matches_pattern(host, excl):
+            return excl
+    return None
+
+
+def _parse_iso_datetime(value: Any) -> datetime | None:
+    """Parse an ISO-8601 timestamp string to timezone-aware UTC datetime, or None if invalid."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = f"{raw[:-1]}+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _check_engagement_validity_window(
+    eng: dict[str, Any],
+    now: datetime | None = None,
+    is_automated_scan: bool = False,
+) -> tuple[bool, str, str]:
+    """Validate engagement approval status, authorization_ref, scope list, dates, and policy (fail-closed).
+
+    Enforces parity with the Node platform authorization gate:
+    - status must explicitly equal 'approved' (and owner_approval must not be False)
+    - authorization_ref must be non-empty
+    - authorized_hosts / in_scope_assets must be non-empty
+    - valid_from and valid_until must both be present, valid ISO-8601, non-inverted, and cover now
+    - automation_policy == 'prohibited' blocks automated scans
+
+    Returns (ok, status_code, detail).
+    """
+    eid = eng.get("id") or "unknown"
+    status = str(eng.get("status") or "").lower().strip()
+    if status != "approved":
+        return (
+            False,
+            "REJECTED_ENGAGEMENT_UNAPPROVED",
+            f"Engagement '{eid}' is not approved (status={status or 'missing'}).",
+        )
+    if eng.get("owner_approval") is False:
+        return (
+            False,
+            "REJECTED_ENGAGEMENT_UNAPPROVED",
+            f"Engagement '{eid}' lacks owner approval (owner_approval=False).",
+        )
+
+    auth_ref = str(eng.get("authorization_ref") or eng.get("authorizationRef") or "").strip()
+    if not auth_ref:
+        return (
+            False,
+            "REJECTED_MISSING_AUTHORIZATION_REF",
+            f"Engagement '{eid}' is missing a documented authorization_ref; failing closed.",
+        )
+
+    raw_hosts = eng.get("authorized_hosts")
+    if raw_hosts is None:
+        raw_hosts = eng.get("in_scope_assets") or eng.get("inScopeAssets")
+    hosts = [str(h).strip() for h in (raw_hosts or []) if str(h).strip()]
+    if not hosts:
+        return (
+            False,
+            "REJECTED_EMPTY_SCOPE",
+            f"Engagement '{eid}' has no explicit authorized hosts; failing closed.",
+        )
+
+    raw_from = eng.get("valid_from") if "valid_from" in eng else eng.get("validFrom")
+    raw_until = eng.get("valid_until") if "valid_until" in eng else eng.get("validUntil")
+    dt_from = _parse_iso_datetime(raw_from)
+    dt_until = _parse_iso_datetime(raw_until)
+    if dt_from is None or dt_until is None:
+        return (
+            False,
+            "REJECTED_ENGAGEMENT_INVALID_DATES",
+            (
+                f"Engagement '{eid}' has missing or malformed authorization validity "
+                "dates (valid_from / valid_until); failing closed."
+            ),
+        )
+    if dt_until <= dt_from:
+        return (
+            False,
+            "REJECTED_ENGAGEMENT_INVALID_DATES",
+            (
+                f"Engagement '{eid}' has an inverted authorization window "
+                "(valid_until must be after valid_from)."
+            ),
+        )
+    current = now or datetime.now(UTC)
+    if current < dt_from:
+        return (
+            False,
+            "REJECTED_ENGAGEMENT_NOT_YET_ACTIVE",
+            f"Engagement '{eid}' authorization window has not started yet (valid_from={raw_from}).",
+        )
+    if current > dt_until:
+        return (
+            False,
+            "REJECTED_ENGAGEMENT_EXPIRED",
+            f"Engagement '{eid}' authorization window has expired (valid_until={raw_until}).",
+        )
+
+    automation_policy = (
+        str(eng.get("automation_policy") or eng.get("automationPolicy") or "").lower().strip()
+    )
+    if is_automated_scan and automation_policy == "prohibited":
+        return (
+            False,
+            "REJECTED_AUTOMATION_PROHIBITED",
+            f"Engagement '{eid}' prohibits automated scanning (automation_policy=prohibited).",
+        )
+
+    return (True, "AUTHORIZED", "")
+
+
+def _is_port_allowed(port: int, engagement: dict[str, Any] | None) -> bool:
+    if not engagement:
+        return False
+    raw_ports = engagement.get("allowed_ports")
+    if raw_ports is None:
+        raw_ports = engagement.get("allowedPorts")
+    if raw_ports is None:
+        return True
+    if not isinstance(raw_ports, list) or len(raw_ports) == 0:
+        # Fail closed when allowed_ports is explicitly provided as empty or invalid
+        return False
+    allowed: set[int] = set()
+    for p in raw_ports:
+        try:
+            pi = int(p)
+            if 1 <= pi <= 65535:
+                allowed.add(pi)
+        except (TypeError, ValueError):
+            continue
+    if not allowed:
+        return False
+    return int(port) in allowed
+
+
+def _is_engagement_approved(eng: dict[str, Any], is_automated_scan: bool = False) -> bool:
+    ok, _, _ = _check_engagement_validity_window(eng, is_automated_scan=is_automated_scan)
+    return ok
+
+
+def validate_additional_authorized_host(
+    host: str,
+    engagement: dict[str, Any] | None,
+) -> tuple[bool, str]:
+    """Validate an additional host entry against an already-validated engagement (fail-closed)."""
+    if not engagement:
+        return (False, "No approved engagement bound for additional authorized hosts.")
+    raw = str(host or "").strip()
+    if not raw:
+        return (False, "Additional authorized host entry is empty.")
+    parsed = urlparse(raw if "://" in raw else f"http://{raw}")
+    nhost = (parsed.hostname or raw).lower().strip().rstrip(".")
+    forbidden_reason = is_forbidden_host(nhost)
+    if forbidden_reason:
+        return (False, forbidden_reason)
+    excluded_match = _is_host_excluded(nhost, engagement)
+    if excluded_match:
+        return (
+            False,
+            f"Additional host '{nhost}' matches explicit out-of-scope exclusion '{excluded_match}'.",
+        )
+    raw_hosts = engagement.get("authorized_hosts")
+    if raw_hosts is None:
+        raw_hosts = engagement.get("in_scope_assets") or engagement.get("inScopeAssets") or []
+    authorized_hosts = [str(h).lower().strip() for h in raw_hosts if str(h).strip()]
+    if not any(_host_matches_pattern(nhost, ah) for ah in authorized_hosts):
+        return (
+            False,
+            f"Additional host '{nhost}' is not listed in authorized hosts for engagement '{engagement.get('id')}'.",
+        )
+    return (True, "")
 
 
 def get_engagement(engagement_id: str | None) -> dict[str, Any] | None:
@@ -98,14 +342,12 @@ def find_engagement_for_host(host: str) -> dict[str, Any] | None:
     nhost = str(host).lower().strip()
     all_engs = list_all_engagements()
     for eng in all_engs:
-        owner_approval = eng.get("owner_approval") is True or eng.get("status") in (
-            "approved",
-            "active",
-        )
-        if not owner_approval:
+        if not _is_engagement_approved(eng):
+            continue
+        if _is_host_excluded(nhost, eng):
             continue
         hosts = [str(h).lower().strip() for h in eng.get("authorized_hosts", []) if h]
-        if nhost in hosts or any(nhost.endswith(f".{h}") for h in hosts):
+        if any(_host_matches_pattern(nhost, h) for h in hosts):
             return eng
     return None
 
@@ -116,35 +358,101 @@ def authorize_host_scope(
     owner_approval: bool = True,
     allowed_ports: list[int] | None = None,
     additional_hosts: list[str] | None = None,
+    authorization_ref: str | None = None,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+    excluded_hosts: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Dynamically register and authorize an external host or domain in scope."""
+    """Register and authorize an explicit host or domain in scope with documented authorization."""
+    auth_ref = str(authorization_ref or "").strip()
+    if not auth_ref:
+        raise ValueError(
+            "Explicit documented 'authorization_ref' is required before authorizing a host scope."
+        )
+
     nhost = str(host).lower().strip()
     if "://" in nhost:
         nhost = urlparse(nhost).hostname or nhost
     if ":" in nhost:
         nhost = nhost.split(":", 1)[0]
+    nhost = nhost.rstrip(".")
+    if not nhost:
+        raise ValueError("Host must not be empty.")
+
+    forbidden_reason = is_forbidden_host(nhost)
+    if forbidden_reason:
+        raise ValueError(forbidden_reason)
+
+    # Reject if excluded by any existing engagement profile
+    for existing_eng in list_all_engagements():
+        excl = _is_host_excluded(nhost, existing_eng)
+        if excl:
+            raise ValueError(
+                f"Host '{nhost}' is excluded by engagement '{existing_eng.get('id')}' (rule '{excl}') and cannot be auto-authorized."
+            )
+
+    now_utc = datetime.now(UTC)
+    v_from = valid_from or now_utc.isoformat()
+    v_until = valid_until or (now_utc + timedelta(days=30)).isoformat()
+    dt_from = _parse_iso_datetime(v_from)
+    dt_until = _parse_iso_datetime(v_until)
+    if dt_from is None or dt_until is None or dt_until <= dt_from:
+        raise ValueError(
+            "Valid non-inverted ISO-8601 valid_from and valid_until timestamps are required."
+        )
 
     eid = f"eng-{nhost.replace('.', '-')}"
     existing = get_engagement(eid)
     hosts = [nhost]
     if additional_hosts:
         for ah in additional_hosts:
-            clean = str(ah).lower().strip()
-            if clean and clean not in hosts:
-                hosts.append(clean)
+            clean = str(ah).lower().strip().rstrip(".")
+            if "://" in clean:
+                clean = (urlparse(clean).hostname or clean).lower().strip().rstrip(".")
+            if clean:
+                ah_forbid = is_forbidden_host(clean)
+                if ah_forbid:
+                    raise ValueError(ah_forbid)
+                if clean not in hosts:
+                    hosts.append(clean)
     if existing and isinstance(existing.get("authorized_hosts"), list):
         for eh in existing["authorized_hosts"]:
             clean = str(eh).lower().strip()
             if clean and clean not in hosts:
                 hosts.append(clean)
 
+    exclusions = list(
+        dict.fromkeys(
+            [
+                str(x).strip()
+                for x in (
+                    (excluded_hosts or [])
+                    + (existing.get("excluded_hosts", []) if existing else [])
+                )
+                if str(x).strip()
+            ]
+        )
+    )
+    for h in hosts:
+        for ex in exclusions:
+            if _host_matches_pattern(h, ex):
+                raise ValueError(f"Host '{h}' conflicts with out-of-scope exclusion '{ex}'.")
+
     profile = {
         "id": eid,
         "name": name or f"Authorized Engagement: {nhost}",
+        "authorization_ref": auth_ref,
         "authorized_hosts": hosts,
-        "allowed_ports": allowed_ports or [80, 443, 8080, 8443, 4280, 3000, 5000, 8000, 8888, 9191],
-        "owner_approval": owner_approval,
-        "status": "approved" if owner_approval else "pending",
+        "excluded_hosts": exclusions,
+        "allowed_ports": allowed_ports
+        if allowed_ports is not None
+        else [80, 443, 8080, 8443, 4280, 3000, 3001, 5000, 8000, 8888, 9191],
+        "valid_from": v_from,
+        "valid_until": v_until,
+        "automation_policy": "rate_limited_only",
+        "max_requests_per_second": 2,
+        "owner_approval": bool(owner_approval),
+        "status": "approved" if owner_approval else "draft",
     }
     register_engagement(profile)
     return profile
@@ -220,11 +528,13 @@ def validate_web_target(
     engagement_id: str | None = None,
     allow_local_lab_default: bool = True,
     operator_scope_confirmed: bool = False,
+    is_automated_scan: bool = False,
 ) -> TargetValidationResult:
     """Strict, fail-closed validation of target URL against ethical scope rules.
 
-    Enforces finding A02:
-    - Binds each run to an authorized engagement.
+    Enforces finding A02 and AI-VAPT 3.0 Node/Python parity:
+    - Binds each run to an explicitly approved engagement with valid dates & authorization_ref.
+    - Never falls back to default-local or another engagement when an explicit engagement_id is unknown.
     - An arbitrary third-party domain without an approved engagement is rejected.
     """
     raw = (target_url or "").strip()
@@ -265,7 +575,105 @@ def validate_web_target(
         )
 
     port = parsed.port or (443 if scheme == "https" else 80)
-    normalized_host = hostname.lower().strip()
+    normalized_host = hostname.lower().strip().rstrip(".")
+
+    forbidden_reason = is_forbidden_host(normalized_host)
+    if forbidden_reason:
+        return TargetValidationResult(
+            authorized=False,
+            authorization_status="REJECTED_SSRF",
+            preflight_status="FAILED",
+            reachable=False,
+            target_url=raw,
+            resolved_host=normalized_host,
+            port=port,
+            scheme=scheme,
+            hostname=normalized_host,
+            normalized_host=normalized_host,
+            in_scope=False,
+            detail=forbidden_reason,
+            engagement_id=engagement_id,
+        )
+
+    # Pre-DNS Fail-Closed Engagement Existence, Validity, Exclusion & Port Check:
+    # Reject unknown, unapproved, expired, or excluded engagements before any DNS lookup.
+    explicit_eng: dict[str, Any] | None = None
+    if engagement_id:
+        explicit_eng = get_engagement(engagement_id)
+        if explicit_eng is None:
+            return TargetValidationResult(
+                authorized=False,
+                authorization_status="REJECTED_UNKNOWN_ENGAGEMENT",
+                preflight_status="FAILED",
+                reachable=False,
+                target_url=raw,
+                resolved_host=normalized_host,
+                port=port,
+                scheme=scheme,
+                hostname=normalized_host,
+                normalized_host=normalized_host,
+                in_scope=False,
+                detail=(
+                    f"Engagement '{engagement_id}' is not registered in the Python Strix Gateway "
+                    "scope store; failing closed without fallback."
+                ),
+                engagement_id=engagement_id,
+            )
+        valid_ok, valid_code, valid_detail = _check_engagement_validity_window(
+            explicit_eng, is_automated_scan=is_automated_scan
+        )
+        if not valid_ok:
+            return TargetValidationResult(
+                authorized=False,
+                authorization_status=valid_code,
+                preflight_status="FAILED",
+                reachable=False,
+                target_url=raw,
+                resolved_host=normalized_host,
+                port=port,
+                scheme=scheme,
+                hostname=normalized_host,
+                normalized_host=normalized_host,
+                in_scope=False,
+                detail=valid_detail,
+                engagement_id=engagement_id,
+            )
+        excluded_pre = _is_host_excluded(normalized_host, explicit_eng)
+        if excluded_pre:
+            return TargetValidationResult(
+                authorized=False,
+                authorization_status="REJECTED_EXCLUDED_HOST",
+                preflight_status="FAILED",
+                reachable=False,
+                target_url=raw,
+                resolved_host=normalized_host,
+                port=port,
+                scheme=scheme,
+                hostname=normalized_host,
+                normalized_host=normalized_host,
+                in_scope=False,
+                detail=(
+                    f"Host '{normalized_host}' is explicitly excluded by engagement "
+                    f"'{engagement_id}' (rule '{excluded_pre}')."
+                ),
+                engagement_id=engagement_id,
+            )
+        if not _is_port_allowed(port, explicit_eng):
+            return TargetValidationResult(
+                authorized=False,
+                authorization_status="REJECTED_PORT_NOT_ALLOWED",
+                preflight_status="FAILED",
+                reachable=False,
+                target_url=raw,
+                resolved_host=normalized_host,
+                port=port,
+                scheme=scheme,
+                hostname=normalized_host,
+                normalized_host=normalized_host,
+                in_scope=False,
+                detail=f"Target port {port} is not permitted by engagement '{engagement_id}'.",
+                engagement_id=engagement_id,
+            )
 
     # Resolve IP addresses
     resolved_ips: list[str] = []
@@ -330,10 +738,129 @@ def validate_web_target(
 
     # A02 Engagement Scope Enforcement
     if is_local:
-        # Local lab target
-        eng = get_engagement(engagement_id) or (
-            get_engagement("default-local") if allow_local_lab_default else None
+        # Local lab target — never fall back to default-local if an explicit engagement_id was specified
+        eng = (
+            explicit_eng
+            if engagement_id
+            else (get_engagement("default-local") if allow_local_lab_default else None)
         )
+        if eng is None:
+            return TargetValidationResult(
+                authorized=False,
+                authorization_status="REJECTED_UNAUTHORIZED_ENGAGEMENT",
+                preflight_status="FAILED",
+                reachable=True,
+                target_url=raw,
+                resolved_host=normalized_host,
+                port=port,
+                scheme=scheme,
+                hostname=normalized_host,
+                normalized_host=normalized_host,
+                in_scope=False,
+                scope_kind="local_unauthorized",
+                external_scope=False,
+                acknowledgement_required=True,
+                address_validation="PASSED",
+                resolved_ips=resolved_ips,
+                engagement_id=engagement_id,
+                detail="No approved local engagement authorizes this target.",
+            )
+        valid_ok, valid_code, valid_detail = _check_engagement_validity_window(
+            eng, is_automated_scan=is_automated_scan
+        )
+        if not valid_ok:
+            return TargetValidationResult(
+                authorized=False,
+                authorization_status=valid_code,
+                preflight_status="FAILED",
+                reachable=True,
+                target_url=raw,
+                resolved_host=normalized_host,
+                port=port,
+                scheme=scheme,
+                hostname=normalized_host,
+                normalized_host=normalized_host,
+                in_scope=False,
+                scope_kind="local_unapproved",
+                external_scope=False,
+                acknowledgement_required=True,
+                address_validation="PASSED",
+                resolved_ips=resolved_ips,
+                engagement_id=eng.get("id") or engagement_id,
+                detail=valid_detail,
+            )
+        excluded_match = _is_host_excluded(normalized_host, eng)
+        if excluded_match:
+            return TargetValidationResult(
+                authorized=False,
+                authorization_status="REJECTED_EXCLUDED_HOST",
+                preflight_status="FAILED",
+                reachable=True,
+                target_url=raw,
+                resolved_host=normalized_host,
+                port=port,
+                scheme=scheme,
+                hostname=normalized_host,
+                normalized_host=normalized_host,
+                in_scope=False,
+                scope_kind="local_excluded",
+                external_scope=False,
+                acknowledgement_required=True,
+                address_validation="PASSED",
+                resolved_ips=resolved_ips,
+                engagement_id=eng.get("id") or engagement_id,
+                detail=f"Target host '{normalized_host}' matches explicit out-of-scope exclusion '{excluded_match}'.",
+            )
+        if not _is_port_allowed(port, eng):
+            return TargetValidationResult(
+                authorized=False,
+                authorization_status="REJECTED_PORT_NOT_ALLOWED",
+                preflight_status="FAILED",
+                reachable=True,
+                target_url=raw,
+                resolved_host=normalized_host,
+                port=port,
+                scheme=scheme,
+                hostname=normalized_host,
+                normalized_host=normalized_host,
+                in_scope=False,
+                scope_kind="local_port_blocked",
+                external_scope=False,
+                acknowledgement_required=True,
+                address_validation="PASSED",
+                resolved_ips=resolved_ips,
+                engagement_id=eng.get("id") or engagement_id,
+                detail=f"Target port {port} is not in allowed_ports for engagement '{eng.get('id') or engagement_id}'.",
+            )
+        local_authorized_hosts = [
+            str(h).lower().strip()
+            for h in (eng.get("authorized_hosts") or eng.get("in_scope_assets") or [])
+            if str(h).strip()
+        ]
+        if not any(_host_matches_pattern(normalized_host, ah) for ah in local_authorized_hosts):
+            return TargetValidationResult(
+                authorized=False,
+                authorization_status="REJECTED_HOST_NOT_IN_ENGAGEMENT",
+                preflight_status="FAILED",
+                reachable=True,
+                target_url=raw,
+                resolved_host=normalized_host,
+                port=port,
+                scheme=scheme,
+                hostname=normalized_host,
+                normalized_host=normalized_host,
+                in_scope=False,
+                scope_kind="local_out_of_scope",
+                external_scope=False,
+                acknowledgement_required=True,
+                address_validation="PASSED",
+                resolved_ips=resolved_ips,
+                engagement_id=eng.get("id") or engagement_id,
+                detail=(
+                    f"Target host '{normalized_host}' is not listed in authorized hosts for "
+                    f"engagement '{eng.get('id') or engagement_id}'."
+                ),
+            )
         return TargetValidationResult(
             authorized=True,
             authorization_status="AUTHORIZED",
@@ -351,12 +878,12 @@ def validate_web_target(
             acknowledgement_required=False,
             address_validation="PASSED",
             resolved_ips=resolved_ips,
-            engagement_id=eng.get("id") if eng else "default-local",
-            detail="Target authorized under local lab boundary.",
+            engagement_id=eng.get("id") or "default-local",
+            detail=f"Target authorized under approved engagement '{eng.get('id') or 'default-local'}'.",
         )
 
-    # External target requires explicit, approved engagement authorization
-    engagement = get_engagement(engagement_id) or find_engagement_for_host(normalized_host)
+    # External target requires explicit, approved engagement authorization (no cross-engagement fallback)
+    engagement = explicit_eng if engagement_id else find_engagement_for_host(normalized_host)
     if not engagement:
         return TargetValidationResult(
             authorized=False,
@@ -382,16 +909,18 @@ def validate_web_target(
             ),
         )
 
-    authorized_hosts = [str(h).lower().strip() for h in engagement.get("authorized_hosts", []) if h]
-    owner_approval = engagement.get("owner_approval") is True or engagement.get("status") in (
-        "approved",
-        "active",
+    authorized_hosts = [
+        str(h).lower().strip()
+        for h in (engagement.get("authorized_hosts") or engagement.get("in_scope_assets") or [])
+        if str(h).strip()
+    ]
+    valid_ok, valid_code, valid_detail = _check_engagement_validity_window(
+        engagement, is_automated_scan=is_automated_scan
     )
-
-    if not owner_approval:
+    if not valid_ok:
         return TargetValidationResult(
             authorized=False,
-            authorization_status="REJECTED_ENGAGEMENT_UNAPPROVED",
+            authorization_status=valid_code,
             preflight_status="FAILED",
             reachable=True,
             target_url=raw,
@@ -406,13 +935,56 @@ def validate_web_target(
             acknowledgement_required=True,
             address_validation="PASSED",
             resolved_ips=resolved_ips,
-            engagement_id=engagement_id,
-            detail=f"Engagement '{engagement_id}' has not received documented owner approval.",
+            engagement_id=engagement.get("id") or engagement_id,
+            detail=valid_detail,
         )
 
-    if normalized_host not in authorized_hosts and not any(
-        normalized_host.endswith(f".{ah}") for ah in authorized_hosts
-    ):
+    excluded_match = _is_host_excluded(normalized_host, engagement)
+    if excluded_match:
+        return TargetValidationResult(
+            authorized=False,
+            authorization_status="REJECTED_EXCLUDED_HOST",
+            preflight_status="FAILED",
+            reachable=True,
+            target_url=raw,
+            resolved_host=normalized_host,
+            port=port,
+            scheme=scheme,
+            hostname=normalized_host,
+            normalized_host=normalized_host,
+            in_scope=False,
+            scope_kind="external_excluded",
+            external_scope=True,
+            acknowledgement_required=True,
+            address_validation="PASSED",
+            resolved_ips=resolved_ips,
+            engagement_id=engagement.get("id") or engagement_id,
+            detail=f"Target host '{normalized_host}' matches explicit out-of-scope exclusion '{excluded_match}'.",
+        )
+
+    if not _is_port_allowed(port, engagement):
+        return TargetValidationResult(
+            authorized=False,
+            authorization_status="REJECTED_PORT_NOT_ALLOWED",
+            preflight_status="FAILED",
+            reachable=True,
+            target_url=raw,
+            resolved_host=normalized_host,
+            port=port,
+            scheme=scheme,
+            hostname=normalized_host,
+            normalized_host=normalized_host,
+            in_scope=False,
+            scope_kind="external_port_blocked",
+            external_scope=True,
+            acknowledgement_required=True,
+            address_validation="PASSED",
+            resolved_ips=resolved_ips,
+            engagement_id=engagement.get("id") or engagement_id,
+            detail=f"Target port {port} is not permitted by engagement '{engagement.get('id') or engagement_id}'.",
+        )
+
+    if not any(_host_matches_pattern(normalized_host, ah) for ah in authorized_hosts):
         return TargetValidationResult(
             authorized=False,
             authorization_status="REJECTED_HOST_NOT_IN_ENGAGEMENT",
@@ -430,8 +1002,8 @@ def validate_web_target(
             acknowledgement_required=True,
             address_validation="PASSED",
             resolved_ips=resolved_ips,
-            engagement_id=engagement_id,
-            detail=f"Target host '{normalized_host}' is not listed in authorized hosts for engagement '{engagement_id}'.",
+            engagement_id=engagement.get("id") or engagement_id,
+            detail=f"Target host '{normalized_host}' is not listed in authorized hosts for engagement '{engagement.get('id') or engagement_id}'.",
         )
 
     # Non-destructive HTTP status probe to check backend service reachability

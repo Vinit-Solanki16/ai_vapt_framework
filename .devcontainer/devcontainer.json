@@ -1,12 +1,15 @@
 {
-  "name": "AI-VAPT Operations Platform",
+  "name": "AI-VAPT 2.0 Local-First Security Platform",
 
   "build": {
-    "dockerfile": "Dockerfile"
+    "dockerfile": "Dockerfile.codespaces"
   },
 
   "features": {
-    "ghcr.io/devcontainers/features/docker-in-docker:4": {}
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {
+      "moby": true,
+      "dockerDashComposeVersion": "v2"
+    }
   },
 
   "customizations": {
@@ -17,22 +20,33 @@
       },
       "extensions": [
         "ms-python.python",
-        "ms-python.vscode-pylance"
+        "ms-python.vscode-pylance",
+        "dbaeumer.vscode-eslint"
       ]
     }
   },
 
-  "forwardPorts": [8000, 8080],
+  "forwardPorts": [3000, 3001, 8000, 8080],
 
   "portsAttributes": {
+    "3000": {
+      "label": "AI-VAPT 2.0 Operations Console",
+      "onAutoForward": "openBrowser",
+      "visibility": "private"
+    },
+    "3001": {
+      "label": "OWASP Juice Shop Local Lab (Optional)",
+      "visibility": "private"
+    },
     "8000": {
-      "label": "AI-VAPT Web Console",
-      "onAutoForward": "openBrowser"
+      "label": "Local Python Strix Gateway API",
+      "visibility": "private"
     },
     "8080": {
-      "label": "Strix Viewer"
+      "label": "Strix Viewer / Additional Local Lab",
+      "visibility": "private"
     }
   },
 
-  "postCreateCommand": "curl -LsSf https://astral.sh/uv/install.sh | sh && export PATH=\"$HOME/.local/bin:$PATH\" && uv sync --frozen --link-mode=copy"
+  "postCreateCommand": "bash ./setup.sh --codespaces"
 }

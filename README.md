@@ -1,6 +1,6 @@
 <div align="center">
 
-# AI-VAPT
+# AI-VAPT 2.0
 
 ### Autonomous AI-Powered Vulnerability Assessment & Penetration Testing Platform
 
@@ -10,8 +10,9 @@ Autonomous AI security agents that discover, investigate, and validate applicati
 
 [![CI](https://github.com/Vinit-Solanki16/ai_vapt_framework/actions/workflows/ci.yml/badge.svg)](https://github.com/Vinit-Solanki16/ai_vapt_framework/actions/workflows/ci.yml)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/Python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://github.com/Vinit-Solanki16/ai_vapt_framework)
+[![Node.js 22 LTS](https://img.shields.io/badge/Node.js-22%20LTS-339933.svg)](package.json)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-green.svg)](LICENSE)
-[![Release: v1.7.1](https://img.shields.io/badge/Release-v1.7.1-orange.svg)](CHANGELOG.md)
+[![Release: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-orange.svg)](CHANGELOG.md)
 
 </div>
 
@@ -19,9 +20,11 @@ Autonomous AI security agents that discover, investigate, and validate applicati
 
 ## 1. Project Overview
 
-**AI-VAPT** is an advanced autonomous security assessment framework designed to perform automated, end-to-end vulnerability assessment and penetration testing across web applications, APIs, and network endpoints.
+**AI-VAPT 2.0** is a local-first AI-powered application security assessment platform combining the preserved Python Strix v1.7.1 dynamic execution engine and validated GAP-1/GAP-2 research algorithms with a modern React Operations Console (port `3000`), unified fail-closed Node/Python authorization and scope enforcement with immediate worker termination, interactive GAP-2 Decision-Pivoting DAG with full pagination and causal edge separation, a live-probing 19-tool Security Tool Manager with 12 defensive report importers, a fully connected 8-stage authorized Bug Bounty workspace, and multi-domain static/parser analyzers (Source Code, APIs, Desktop, Mobile, Binary/Firmware, Containers/SBOM, Cloud/IaC, DevSecOps).
 
-Unlike traditional static vulnerability scanners that produce excessive noise and unverified alert lists, AI-VAPT combines multi-agent LLM reasoning with an integrated security runtime. Autonomous agents operate in a containerized Docker sandbox to probe candidate attack surfaces, execute active verification payloads, and produce tamper-evident cryptographic SHA-256 evidence digests for all confirmed findings and posture observations.
+This `release/2.0` branch publishes the AI-VAPT 2.0.0 application release. The preserved Python Strix package keeps its independent upstream versioning and dependency constraints.
+
+Unlike traditional static vulnerability scanners that produce excessive noise and unverified alert lists, AI-VAPT combines deterministic parsers and optional host CLI tools with multi-agent LLM reasoning inside an isolated Docker sandbox to probe authorized attack surfaces, execute active verification payloads, and produce tamper-evident cryptographic SHA-256 evidence digests for findings and posture observations.
 
 ---
 
@@ -122,7 +125,7 @@ Get AI-VAPT running in four simple commands:
 ./ai-vapt.sh start
 
 # 4. Open the Web Console in your browser:
-#    http://127.0.0.1:8000
+#    http://127.0.0.1:3000
 ```
 
 To stop services when finished:
@@ -260,10 +263,10 @@ Every assessment automatically generates audit-grade deliverables in `strix_runs
 Run the automated test and code quality suites:
 
 ```bash
-# 1. Run full repository test suite (3,014 passing tests)
+# 1. Run the full repository test suite
 .venv/bin/python -m pytest tests/
 
-# 2. Run reporting and export subsystem tests (177 tests)
+# 2. Run reporting and export subsystem tests
 .venv/bin/python -m pytest tests/test_report*.py
 
 # 3. Run targeted assessment integrity regression tests
@@ -283,9 +286,9 @@ Run the automated test and code quality suites:
 
 ---
 
-## 14. Documented Operational Boundaries, Limitations & Responsible Use (v1.7.0 / v1.7.1)
+## 14. Documented Operational Boundaries, Limitations & Responsible Use (AI-VAPT 2.0)
 
-To ensure academic and operational transparency, the following qualifications are documented for the v1.7.0 / v1.7.1 release:
+To ensure academic and operational transparency, AI-VAPT 2.0 retains the following limitations and qualifications:
 
 1. **Candidate Verification Standards:** AI-VAPT strictly distinguishes genuine vulnerabilities from security observations. Hardening defects (e.g. missing security headers or wildcard CORS on unauthenticated static endpoints) are categorized as `VALIDATED_OBSERVATIONS` and are not claimed as weaponized exploits.
 2. **GAP-2 Adaptive Pivots:** Bounded alternative-path pivoting ($k \le 2$) triggers upon execution obstacles (timeouts, blocks). When endpoints respond deterministically without error, the engine completes candidate investigations without unnecessary pivoting.

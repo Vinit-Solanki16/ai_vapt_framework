@@ -132,7 +132,7 @@ def test_d04_ci_workflow_branch_triggers() -> None:
 
 
 def test_d05_release_metadata_alignment() -> None:
-    """pyproject.toml, README.md, and CHANGELOG.md must consistently reference v1.7.0."""
+    """The public application metadata identifies AI-VAPT 2.0 while Strix keeps its own version."""
     root_dir = Path(__file__).resolve().parent.parent
 
     pyproject_text = (root_dir / "pyproject.toml").read_text(encoding="utf-8")
@@ -142,11 +142,11 @@ def test_d05_release_metadata_alignment() -> None:
     # pyproject.toml has version 1.7.0
     assert 'version = "1.7.0"' in pyproject_text or 'version = "1.7.0rc1"' in pyproject_text
 
-    # README references 1.7.0 RC1
-    assert "1.7.0" in readme_text
+    # README identifies the public AI-VAPT 2.0 release.
+    assert "AI-VAPT 2.0" in readme_text
 
-    # CHANGELOG references 1.7.0-rc1
-    assert "1.7.0" in changelog_text
+    # CHANGELOG contains the official 2.0.0 entry.
+    assert "[2.0.0]" in changelog_text
 
 
 def test_d05_no_plaintext_private_keys_in_repo() -> None:

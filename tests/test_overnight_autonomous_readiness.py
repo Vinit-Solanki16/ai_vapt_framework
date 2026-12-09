@@ -118,7 +118,7 @@ def test_post_runs_autonomous_without_docker_returns_400(client: TestClient):
         runs_before = len(_RUNS)
 
         payload = {
-            "target_url": "http://127.0.0.1:4280",
+            "target_url": "http://127.0.0.1:3000",
             "mode": "autonomous",
             "scan_mode": "quick",
             "max_turns": 10,
@@ -145,7 +145,7 @@ def test_post_runs_lightweight_execution_mode(client: TestClient):
         patch("strix.interface.api._save_run_to_disk", return_value=None),
     ):
         payload = {
-            "target_url": "http://127.0.0.1:4280",
+            "target_url": "http://127.0.0.1:3000",
             "mode": "lightweight",
             "scan_mode": "quick",
             "max_turns": 25,

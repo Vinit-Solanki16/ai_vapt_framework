@@ -6,8 +6,8 @@
 # authentic, authorized penetration testing demonstrations and development.
 #
 # Network Architecture:
-#   - Host loopback:  127.0.0.1:3000  (Host browser / API test access)
-#   - Bridge gateway: 172.17.0.1:3000 (Strix Docker Sandbox / host.docker.internal)
+#   - Host loopback:  127.0.0.1:3001  (Host browser / API test access — avoids Console port 3000)
+#   - Bridge gateway: 172.17.0.1:3001 (Strix Docker Sandbox / host.docker.internal:3001)
 #
 # Usage:
 #   ./juice-shop.sh start     # Start Juice Shop container
@@ -46,7 +46,7 @@ log_step()    { echo -e "\n${BOLD}${CYAN}==>${RESET} ${BOLD}$*${RESET}"; }
 # ------------------------------------------------------------------------------
 CONTAINER_NAME="${JUICE_SHOP_CONTAINER:-juice-shop}"
 IMAGE_NAME="${JUICE_SHOP_IMAGE:-bkimminich/juice-shop}"
-DEFAULT_PORT="3000"
+DEFAULT_PORT="3001"
 PORT="${JUICE_SHOP_PORT:-$DEFAULT_PORT}"
 HEALTH_TIMEOUT="${JUICE_SHOP_HEALTH_TIMEOUT:-30}"
 
@@ -292,7 +292,7 @@ Commands:
   help                Show this help message
 
 Environment Variables:
-  JUICE_SHOP_PORT     Host port to bind (default: 3000)
+  JUICE_SHOP_PORT     Host port to bind (default: 3001, avoids AI-VAPT Console port 3000)
   JUICE_SHOP_IMAGE    Container image (default: bkimminich/juice-shop)
   JUICE_SHOP_CONTAINER Container name (default: juice-shop)
 

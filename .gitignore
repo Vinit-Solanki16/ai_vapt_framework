@@ -114,3 +114,8 @@ ai_vapt_server.log
 Reports/
 screenshots/
 headless_qa_results/
+.ai_vapt_state/
+.playwright-cli/
+.aistudio/
+*.enc.json
+*.token
