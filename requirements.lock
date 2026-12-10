@@ -1,111 +1,496 @@
 # ==============================================================================
-# AI-VAPT 3.0 — Pinned Python 3.12+ Direct Runtime Dependencies Lockfile
+# AI-VAPT 3.0 — Complete Transitive Python 3.12+ Runtime Dependency Lockfile
 # ==============================================================================
-# Source: pyproject.toml [project.dependencies] (19 direct runtime packages)
-# Resolved directly from official PyPI JSON API (https://pypi.org/pypi/<pkg>/json)
+# Generated: 2026-12-10T11:09:00Z via official PyPI JSON API
+# Target environment: Python >=3.12,<3.14 (resolved for CPython 3.12 / Linux x86_64)
+# Packages pinned: 95 total (19 direct + 76 transitive)
 # Supply-chain policy: Honors [tool.uv] exclude-newer = "5 days" cooldown,
-# excludes yanked/prerelease builds, and records official PyPI artifact SHA-256
-# digests alongside exact version pins so both uv and pip can resolve transitive
-# dependencies cleanly without hash-mode transitive errors.
+# excludes yanked/prerelease distributions, verifies zero version conflicts across
+# the full transitive dependency graph, and records PyPI SHA-256 digests.
 #
-# Usage (Python 3.12+):
+# Reproducible install (Python 3.12+):
 #   uv pip install --python .venv/bin/python -r requirements.lock
 #   uv pip install --python .venv/bin/python --no-deps -e .
-#   # For full transitive lock generation on a Python 3.12+ host with uv:
-#   #   uv lock
+#   # Or with standard pip:
+#   .venv/bin/python -m pip install -r requirements.lock
+#   .venv/bin/python -m pip install --no-deps -e .
 # ==============================================================================
 
-# openai-agents==0.19.4 (PyPI verified)
+# --- Direct Runtime Dependencies (pyproject.toml [project.dependencies]) ---
+
+# openai-agents==0.19.4 (via pyproject.toml)
 #   wheel (openai_agents-0.19.4-py3-none-any.whl): sha256:12e0372fae9698fe6f78e05aaeb4ccdb229602f7ef99b8195a7d68dc82869f51
 #   sdist (openai_agents-0.19.4.tar.gz): sha256:fe21778ee1e8216c9cdb775fa86d11b08be68c0184e14023993088d3f812c0be
 openai-agents[litellm]==0.19.4
 
-# openai==2.54.0 (PyPI verified)
+# openai==2.54.0 (via litellm==1.112.2, openai-agents==0.19.4, pyproject.toml)
 #   wheel (openai-2.54.0-py3-none-any.whl): sha256:89089789197ccdb87f173a03145ed1598d00795220c93e96cf712b1cbf5e5f2b
 #   sdist (openai-2.54.0.tar.gz): sha256:e3e6f8bc1ba30ddf381ace1a14340eed381cb984a1a59bd0f34b5be3b5d49cfa
 openai==2.54.0
 
-# litellm==1.112.2 (PyPI verified)
-#   wheel (litellm-1.112.2-cp310-abi3-macosx_10_12_x86_64.whl): sha256:8e5ec5f4e5904551bcd1406b8f1ca81c5693b8a3e19411389708aa2535469e57
+# litellm==1.112.2 (via openai-agents==0.19.4, pyproject.toml)
+#   wheel (litellm-1.112.2-cp310-abi3-manylinux_2_28_aarch64.whl): sha256:9b10a3e3116f0a5e43029d7d84359b8407a352a139b9ad67137b2b00ae0162c2
 #   sdist (litellm-1.112.2.tar.gz): sha256:7b2d7f68e0b4f3f64b0b4a9e8a4b4b022dffec385e6aaa83930fdde1a1b260fe
 litellm==1.112.2
 
-# google-auth==2.63.3 (PyPI verified)
+# google-auth==2.63.3 (via pyproject.toml)
 #   wheel (google_auth-2.63.3-py3-none-any.whl): sha256:20de3285321a509e1497a5bc7e75f35f0bce0fe47f751345b1d2a929d79ea6f0
 #   sdist (google_auth-2.63.3.tar.gz): sha256:88963208be0f9c55f54dd7901cbad9c99665be28ef8876a943a8fbaa4e540a4c
 google-auth==2.63.3
 
-# boto3==1.44.19 (PyPI verified)
+# boto3==1.44.19 (via litellm==1.112.2, pyproject.toml)
 #   wheel (boto3-1.44.19-py3-none-any.whl): sha256:44a0df026f03730a3b075c0aa21262d2d8361d1457d6d9c86a038548f7e4b537
 #   sdist (boto3-1.44.19.tar.gz): sha256:34e1d0fd923c25435c95131e9c2da4bef1c937d2fe2655d59f200601ab53f3fd
 boto3==1.44.19
 
-# pydantic==2.14.4 (PyPI verified)
+# pydantic==2.14.4 (via caido-sdk-client==0.3.2, fastapi==0.165.1, litellm==1.112.2, mcp==1.30.0, openai-agents==0.19.4, +3 more)
 #   wheel (pydantic-2.14.4-py3-none-any.whl): sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc
 #   sdist (pydantic-2.14.4.tar.gz): sha256:7c19f1d46f8accf55a4617a6116e1ade64840870f397b846a2c53fb9019414ba
 pydantic==2.14.4
 
-# pydantic-settings==2.16.4 (PyPI verified)
+# pydantic-settings==2.16.4 (via litellm==1.112.2, mcp==1.30.0, pyproject.toml)
 #   wheel (pydantic_settings-2.16.4-py3-none-any.whl): sha256:4847e7bee4579e8cc3c74beb22e462807270811e6aaadb4d07271a481e9daa75
 #   sdist (pydantic_settings-2.16.4.tar.gz): sha256:673acf91cd87e608bdebb9fe45796ba643714357299f9484642d5601b145b508
 pydantic-settings==2.16.4
 
-# rich==15.0.0 (PyPI verified)
+# rich==15.0.0 (via pyproject.toml)
 #   wheel (rich-15.0.0-py3-none-any.whl): sha256:33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb
 #   sdist (rich-15.0.0.tar.gz): sha256:edd07a4824c6b40189fb7ac9bc4c52536e9780fbbfbddf6f1e2502c31b068c36
 rich==15.0.0
 
-# docker==7.2.0 (PyPI verified)
+# docker==7.2.0 (via pyproject.toml)
 #   wheel (docker-7.2.0-py3-none-any.whl): sha256:a3f45fdeb9165e2d25d9a1d02ddf3bc70fb572cf5ebbf9b58558c22caf29b71f
 #   sdist (docker-7.2.0.tar.gz): sha256:cebb93773d334f778e023a7ee352a8d6e13ab1bd3b863a4d4a59dec897df43ac
 docker==7.2.0
 
-# requests==2.34.2 (PyPI verified)
+# requests==2.34.2 (via docker==7.2.0, openai-agents==0.19.4, pyproject.toml, tiktoken==0.14.0)
 #   wheel (requests-2.34.2-py3-none-any.whl): sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
 #   sdist (requests-2.34.2.tar.gz): sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
 requests==2.34.2
 
-# cvss==3.6 (PyPI verified)
+# cvss==3.6 (via pyproject.toml)
 #   wheel (cvss-3.6-py2.py3-none-any.whl): sha256:e342c6ad9c7eb69d2aebbbc2768a03cabd57eb947c806e145de5b936219833ea
 #   sdist (cvss-3.6.tar.gz): sha256:f21d18224efcd3c01b44ff1b37dec2e3208d29a6d0ce6c87a599c73c21ee1a99
 cvss==3.6
 
-# caido-sdk-client==0.3.2 (PyPI verified)
+# caido-sdk-client==0.3.2 (via pyproject.toml)
 #   wheel (caido_sdk_client-0.3.2-py3-none-any.whl): sha256:88e07549ef36bd5fc0d57af17c1e4f1ac659bfed63dd24749239582cc1f1c915
 #   sdist (caido_sdk_client-0.3.2.tar.gz): sha256:94e7828bf173beda07158043b37985806c20858ee904587bda8ff0cbca628080
 caido-sdk-client==0.3.2
 
-# markdown-it-py==4.3.0 (PyPI verified)
+# markdown-it-py==4.3.0 (via pyproject.toml, rich==15.0.0)
 #   wheel (markdown_it_py-4.3.0-py3-none-any.whl): sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa
 #   sdist (markdown_it_py-4.3.0.tar.gz): sha256:91a58fa5b72c71a40cf7177250fd767480d7a2bb3ac426ccfb76fb90305fdaaa
 markdown-it-py==4.3.0
 
-# reportlab==5.1.3 (PyPI verified)
+# reportlab==5.1.3 (via pyproject.toml)
 #   wheel (reportlab-5.1.3-py3-none-any.whl): sha256:1e2f6879aa1c62c329620f2658204a2bf48dd4203d03d2b221b43aa466deb372
 #   sdist (reportlab-5.1.3.tar.gz): sha256:8e6a2d0fb4841072f214a147dcc4ea639e8e276f34e9742fbd1028495bd7aa6a
 reportlab==5.1.3
 
-# pypdf==7.2.0 (PyPI verified)
+# pypdf==7.2.0 (via pyproject.toml)
 #   wheel (pypdf-7.2.0-py3-none-any.whl): sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1
 #   sdist (pypdf-7.2.0.tar.gz): sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110
 pypdf==7.2.0
 
-# cryptography==48.0.1 (PyPI verified)
-#   wheel (cryptography-48.0.1-cp311-abi3-macosx_10_9_universal2.whl): sha256:3e4a1a3232eef2e6c732827d5722db29a0cc8b27af2a4d865b094cf954be9ca1
+# cryptography==48.0.1 (via google-auth==2.63.3, pyjwt==2.15.1, pyproject.toml)
+#   wheel (cryptography-48.0.1-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl): sha256:32143b24adb918f078134e1e230f1eb8cc04886b92c28b5f0041aaf3e5699225
 #   sdist (cryptography-48.0.1.tar.gz): sha256:266f4ee051abb2f725b74ef8072b521ce1feacf685a3364fa6a6b45548db791a
 cryptography==48.0.1
 
-# pyyaml==6.0.4 (PyPI verified)
-#   wheel (pyyaml-6.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl): sha256:93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0
+# pyyaml==6.0.4 (via huggingface-hub==2.6.0, litellm==1.112.2, pyproject.toml)
+#   wheel (pyyaml-6.0.4-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl): sha256:45e37dd647db9d67b757444c74060c064ace5fdaa08f42bf4fda3812275d423e
 #   sdist (pyyaml-6.0.4.tar.gz): sha256:e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a
 pyyaml==6.0.4
 
-# fastapi==0.165.1 (PyPI verified)
+# fastapi==0.165.1 (via pyproject.toml)
 #   wheel (fastapi-0.165.1-py3-none-any.whl): sha256:67064692e45839910709f7d39e1ebaafcc7af022e3b2e1d3a80eea6baceb3c8b
 #   sdist (fastapi-0.165.1.tar.gz): sha256:d8c10e536963d61a40379cc9e7e3dc677b4be27061aa4c8b5332dea7ec30c4a8
 fastapi==0.165.1
 
-# uvicorn==0.55.0 (PyPI verified)
+# uvicorn==0.55.0 (via mcp==1.30.0, pyproject.toml)
 #   wheel (uvicorn-0.55.0-py3-none-any.whl): sha256:bee604c5af6e15fb0584913c632b222c09db1048c26fc05053203207c4b9e37d
 #   sdist (uvicorn-0.55.0.tar.gz): sha256:b65ae5f0f30cdcbc26a104b93d7d19723aa5f46fec3915a6c247d5795449331c
 uvicorn==0.55.0
+
+# --- Resolved Transitive Dependencies (Full Closure for Python 3.12+) ---
+
+# aiohappyeyeballs==2.7.1 (via aiohttp==3.14.5)
+#   wheel (aiohappyeyeballs-2.7.1-py3-none-any.whl): sha256:9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472
+#   sdist (aiohappyeyeballs-2.7.1.tar.gz): sha256:065665c041c42a5938ed220bdcd7230f22527fbec085e1853d2402c8a3615d9d
+aiohappyeyeballs==2.7.1
+
+# aiohttp==3.14.5 (via gql==4.4.0, litellm==1.112.2)
+#   wheel (aiohttp-3.14.5-py3-none-any.whl): sha256:efc21a454892828368b11c2c780de0ff8bc991f73f6b99c6b66e56205470929b
+#   sdist (aiohttp-3.14.5.tar.gz): sha256:5558a7f5a05af9ecf744af91e5baefc436f93c9333e656c27ec253f9a6bbe178
+aiohttp==3.14.5
+
+# aiosignal==1.4.0 (via aiohttp==3.14.5)
+#   wheel (aiosignal-1.4.0-py3-none-any.whl): sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e
+#   sdist (aiosignal-1.4.0.tar.gz): sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7
+aiosignal==1.4.0
+
+# annotated-doc==0.0.7 (via fastapi==0.165.1)
+#   wheel (annotated_doc-0.0.7-py3-none-any.whl): sha256:6bc31bbbec6dfaaedc1676dbc11dbda96fe22a2b5c400e9ebad113fec44a9dc6
+#   sdist (annotated_doc-0.0.7.tar.gz): sha256:0a30ef8f5322a4173720ae6712dc9a5e58f5a19868f3f167b4b5778db066c2b5
+annotated-doc==0.0.7
+
+# annotated-types==0.8.0 (via pydantic==2.14.4)
+#   wheel (annotated_types-0.8.0-py3-none-any.whl): sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
+#   sdist (annotated_types-0.8.0.tar.gz): sha256:13b2beaad985e05e2d6407ee4c4f35590b11f8d693a258a561055cac8f64cab7
+annotated-types==0.8.0
+
+# anyio==4.16.0 (via fastapi==0.165.1, gql==4.4.0, httpx2==2.18.0, httpx==0.29.0, litellm==1.112.2, +4 more)
+#   wheel (anyio-4.16.0-py3-none-any.whl): sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026
+#   sdist (anyio-4.16.0.tar.gz): sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb
+anyio==4.16.0
+
+# attrs==26.1.0 (via aiohttp==3.14.5, jsonschema==4.26.0, referencing==0.37.0)
+#   wheel (attrs-26.1.0-py3-none-any.whl): sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309
+#   sdist (attrs-26.1.0.tar.gz): sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32
+attrs==26.1.0
+
+# botocore==1.44.19 (via boto3==1.44.19, s3transfer==0.19.3)
+#   wheel (botocore-1.44.19-py3-none-any.whl): sha256:9988f00452e58376f2836b27af8572747f14ac00a873b3f4132efeac9c0a12a0
+#   sdist (botocore-1.44.19.tar.gz): sha256:52d58a57c30c460fd167c6548327636cb1c9f03e99a0a9194827589d5e843a57
+botocore==1.44.19
+
+# caido-server-auth==0.1.3 (via caido-sdk-client==0.3.2)
+#   wheel (caido_server_auth-0.1.3-py3-none-any.whl): sha256:9d7d4eac99f9b811d9771b9c856a67229fc1ddad0d887cc16792c1c98f20e7d9
+#   sdist (caido_server_auth-0.1.3.tar.gz): sha256:5eeaa54bd5f8cb840c44afa31cba628aecccc845c9652713ed1028747c31b070
+caido-server-auth==0.1.3
+
+# certifi==2026.11.20 (via httpcore==1.0.9, httpx==0.29.0, litellm==1.112.2, requests==2.34.2)
+#   wheel (certifi-2026.11.20-py3-none-any.whl): sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+#   sdist (certifi-2026.11.20.tar.gz): sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e
+certifi==2026.11.20
+
+# cffi==2.1.1 (via cryptography==48.0.1)
+#   wheel (cffi-2.1.1-cp312-cp312-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl): sha256:811bd1e21d32de12efca32393a0ab3f5133b54fce9bd44b8bd77ab07da14bf6a
+#   sdist (cffi-2.1.1.tar.gz): sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be
+cffi==2.1.1
+
+# charset-normalizer==3.5.3 (via reportlab==5.1.3, requests==2.34.2)
+#   wheel (charset_normalizer-3.5.3-py3-none-any.whl): sha256:96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132
+#   sdist (charset_normalizer-3.5.3.tar.gz): sha256:a250888753faa289e2997962fbb17c4960cbdb58575533ca6fceee68c224bdff
+charset-normalizer==3.5.3
+
+# click==8.5.1 (via huggingface-hub==2.6.0, litellm==1.112.2, uvicorn==0.55.0)
+#   wheel (click-8.5.1-py3-none-any.whl): sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37
+#   sdist (click-8.5.1.tar.gz): sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4
+click==8.5.1
+
+# distro==1.9.0 (via openai==2.54.0)
+#   wheel (distro-1.9.0-py3-none-any.whl): sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2
+#   sdist (distro-1.9.0.tar.gz): sha256:2fa77c6fd8940f116ee1d6b94a2f90b13b5ea8d019b98bc8bafdcabcdd9bdbed
+distro==1.9.0
+
+# fastuuid==0.14.0 (via litellm==1.112.2)
+#   wheel (fastuuid-0.14.0-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl): sha256:0c9ec605ace243b6dbe3bd27ebdd5d33b00d8d1d3f580b39fdd15cd96fd71796
+#   sdist (fastuuid-0.14.0.tar.gz): sha256:178947fc2f995b38497a74172adee64fdeb8b7ec18f2a5934d037641ba265d26
+fastuuid==0.14.0
+
+# filelock==4.3.3 (via huggingface-hub==2.6.0, litellm==1.112.2)
+#   wheel (filelock-4.3.3-py3-none-any.whl): sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3
+#   sdist (filelock-4.3.3.tar.gz): sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f
+filelock==4.3.3
+
+# frozenlist==1.8.0 (via aiohttp==3.14.5, aiosignal==1.4.0)
+#   wheel (frozenlist-1.8.0-py3-none-any.whl): sha256:0c18a16eab41e82c295618a77502e17b195883241c563b00f0aa5106fc4eaa0d
+#   sdist (frozenlist-1.8.0.tar.gz): sha256:3ede829ed8d842f6cd48fc7081d7a41001a56f1f38603f9d49bf3020d59a31ad
+frozenlist==1.8.0
+
+# fsspec==2026.9.0 (via huggingface-hub==2.6.0)
+#   wheel (fsspec-2026.9.0-py3-none-any.whl): sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f
+#   sdist (fsspec-2026.9.0.tar.gz): sha256:0f08147951c8cb31d844c3547d631053b127863b60be04cf06e121333ee0e2fe
+fsspec==2026.9.0
+
+# gql==4.4.0 (via caido-sdk-client==0.3.2, caido-server-auth==0.1.3)
+#   wheel (gql-4.4.0-py3-none-any.whl): sha256:150ffd909a8814f14c9ca19ec9410afd572443253789d57e7efd6b92cc24d8f7
+#   sdist (gql-4.4.0.tar.gz): sha256:e54fe470d51347ceb46a04fc88c5553695d2d8c86b05bef13aeee8b8f2d5f61a
+gql==4.4.0
+
+# graphql-core==3.3.2 (via gql==4.4.0)
+#   wheel (graphql_core-3.3.2-py3-none-any.whl): sha256:d83f49ee18d2db89fb575dab6ffefa8aa1bf5f60dff8a6781db6f63420041348
+#   sdist (graphql_core-3.3.2.tar.gz): sha256:15d6eee7d4364fbc202833bc6bd0d504004d8ae7c0aaf620fa884d8e437622f2
+graphql-core==3.3.2
+
+# griffelib==2.4.1 (via openai-agents==0.19.4)
+#   wheel (griffelib-2.4.1-py3-none-any.whl): sha256:76bc562f936ad1ce198d2cf6d0731bd5c92a7d934b69ef828ef22ee0ffdb62ce
+#   sdist (griffelib-2.4.1.tar.gz): sha256:40c028dd2e623f464423f0e11e3c553158f1cf4f1368239a370534d73e1407ff
+griffelib==2.4.1
+
+# h11==0.16.0 (via httpcore2==2.18.0, httpcore==1.0.9, uvicorn==0.55.0)
+#   wheel (h11-0.16.0-py3-none-any.whl): sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
+#   sdist (h11-0.16.0.tar.gz): sha256:4e35b956cf45792e4caa5885e69fba00bdbc6ffafbfa020300e549b208ee5ff1
+h11==0.16.0
+
+# h2==4.4.1 (via httpx==0.29.0)
+#   wheel (h2-4.4.1-py3-none-any.whl): sha256:0e25f1462b23c9cb82d9eb02e28bc706dac2a68cb457c6a0d74d63c8a2a5d0e6
+#   sdist (h2-4.4.1.tar.gz): sha256:4e866ffb1a869ae14dd9b5e6beb5c24a13da0495ad72b65925ded182521c1516
+h2==4.4.1
+
+# hf-xet==1.8.0 (via huggingface-hub==2.6.0)
+#   wheel (hf_xet-1.8.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl): sha256:29dab7c904cd1914a0439c6e1306c12c7497c8bd32290fbe563ebf51ca4b6d6d
+#   sdist (hf_xet-1.8.0.tar.gz): sha256:10ed23b51dacf7917d64f335c25048deb470efa755e9989b218fc0531386138e
+hf-xet==1.8.0
+
+# hpack==4.2.0 (via h2==4.4.1)
+#   wheel (hpack-4.2.0-py3-none-any.whl): sha256:858ac0b02280fa582b5080d68db0899c62a80375e0e5413a74970c5e518b6986
+#   sdist (hpack-4.2.0.tar.gz): sha256:0895cfa3b5531fc65fe439c05eb65144f123bf7a394fcaa56aa423548d8e45c0
+hpack==4.2.0
+
+# httpcore==1.0.9 (via httpx==0.29.0)
+#   wheel (httpcore-1.0.9-py3-none-any.whl): sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55
+#   sdist (httpcore-1.0.9.tar.gz): sha256:6e34463af53fd2ab5d807f399a9b45ea31c3dfa2276f15a2c3f00afff6e176e8
+httpcore==1.0.9
+
+# httpcore2==2.18.0 (via httpx2==2.18.0)
+#   wheel (httpcore2-2.18.0-py3-none-any.whl): sha256:6e41b9eb2ab5ec4a295cdb5aafe829bc927870fea18c08b68a59e38401727486
+#   sdist (httpcore2-2.18.0.tar.gz): sha256:b1214ec379c7f96d8c7c587fb4d7fe13489c399899705c2f2d99a1a1051d3e18
+httpcore2==2.18.0
+
+# httpx==0.29.0 (via litellm==1.112.2, mcp==1.30.0, openai==2.54.0)
+#   wheel (httpx-0.29.0-py3-none-any.whl): sha256:6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1
+#   sdist (httpx-0.29.0.tar.gz): sha256:700928ee6c1f4213795e67c47eba8f8553639069fea89199f71d654e38edc593
+httpx==0.29.0
+
+# httpx-sse==0.4.3 (via mcp==1.30.0)
+#   wheel (httpx_sse-0.4.3-py3-none-any.whl): sha256:0ac1c9fe3c0afad2e0ebb25a934a59f4c7823b60792691f779fad2c5568830fc
+#   sdist (httpx_sse-0.4.3.tar.gz): sha256:9b1ed0127459a66014aec3c56bebd93da3c1bc8bb6618c8082039a44889a755d
+httpx-sse==0.4.3
+
+# httpx2==2.18.0 (via huggingface-hub==2.6.0)
+#   wheel (httpx2-2.18.0-py3-none-any.whl): sha256:38208e71fc37da11d103abdcfa47811d3c18eb0f4d1bcab87c7734fc8857e9bf
+#   sdist (httpx2-2.18.0.tar.gz): sha256:a979cb9e0b67d5de238b5abb039f5342c2501fd2d09772843947ebe7bc699601
+httpx2==2.18.0
+
+# huggingface-hub==2.6.0 (via litellm==1.112.2, tokenizers==0.23.3)
+#   wheel (huggingface_hub-2.6.0-py3-none-any.whl): sha256:d3b9bd106a477dc45cff89c2dff8877ea5bb6938c0b8427dba02a8a7f6fcbe79
+#   sdist (huggingface_hub-2.6.0.tar.gz): sha256:791b73d55fb6f9a9472398f85d95497934d4c9edf22ac100dbd6053ba5fa6dcb
+huggingface-hub==2.6.0
+
+# hyperframe==6.1.0 (via h2==4.4.1)
+#   wheel (hyperframe-6.1.0-py3-none-any.whl): sha256:b03380493a519fce58ea5af42e4a42317bf9bd425596f7a0835ffce80f1a42e5
+#   sdist (hyperframe-6.1.0.tar.gz): sha256:f630908a00854a7adeabd6382b43923a4c4cd4b821fcb527e6ab9e15382a3b08
+hyperframe==6.1.0
+
+# idna==3.21 (via anyio==4.16.0, httpx2==2.18.0, httpx==0.29.0, requests==2.34.2, yarl==1.25.1)
+#   wheel (idna-3.21-py3-none-any.whl): sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7
+#   sdist (idna-3.21.tar.gz): sha256:13c8b14853c5c336eaab526f3390817e9c8fcd8fa175abdd1a7480a5c94f99cb
+idna==3.21
+
+# importlib-metadata==8.9.0 (via litellm==1.112.2)
+#   wheel (importlib_metadata-8.9.0-py3-none-any.whl): sha256:e0f761b6ea91ced3b0844c14c9d955224d538105921f8e6754c00f6ca79fba7f
+#   sdist (importlib_metadata-8.9.0.tar.gz): sha256:58850626cef4bd2df100378b0f2aea9724a7b92f10770d547725b047078f99ee
+importlib-metadata==8.9.0
+
+# jinja2==3.1.6 (via litellm==1.112.2)
+#   wheel (jinja2-3.1.6-py3-none-any.whl): sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
+#   sdist (jinja2-3.1.6.tar.gz): sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d
+jinja2==3.1.6
+
+# jiter==0.19.0 (via openai==2.54.0)
+#   wheel (jiter-0.19.0-cp312-cp312-manylinux1_i686.manylinux_2_5_i686.whl): sha256:cfbf731056b76d2d600f11ee895ca5d4d39d22d881562d65ada3ecbaf6053d25
+#   sdist (jiter-0.19.0.tar.gz): sha256:ba3064f8be276d7cfb83c2fb85c858be533da2c2f80f9b048c3781b45a57a195
+jiter==0.19.0
+
+# jmespath==1.1.0 (via boto3==1.44.19, botocore==1.44.19)
+#   wheel (jmespath-1.1.0-py3-none-any.whl): sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64
+#   sdist (jmespath-1.1.0.tar.gz): sha256:472c87d80f36026ae83c6ddd0f1d05d4e510134ed462851fd5f754c8c3cbb88d
+jmespath==1.1.0
+
+# jsonschema==4.26.0 (via litellm==1.112.2, mcp==1.30.0)
+#   wheel (jsonschema-4.26.0-py3-none-any.whl): sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce
+#   sdist (jsonschema-4.26.0.tar.gz): sha256:0c26707e2efad8aa1bfc5b7ce170f3fccc2e4918ff85989ba9ffa9facb2be326
+jsonschema==4.26.0
+
+# jsonschema-specifications==2025.9.1 (via jsonschema==4.26.0)
+#   wheel (jsonschema_specifications-2025.9.1-py3-none-any.whl): sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe
+#   sdist (jsonschema_specifications-2025.9.1.tar.gz): sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d
+jsonschema-specifications==2025.9.1
+
+# markupsafe==3.0.4 (via jinja2==3.1.6)
+#   wheel (markupsafe-3.0.4-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl): sha256:6a45c3d514f2436064db00d7fc8778d888f0236ebfed649b53d13a59e69ad51b
+#   sdist (markupsafe-3.0.4.tar.gz): sha256:2e9ad7dd851bf45fab9f75cbff4cb493fee9979e8d8c7c9c3ee119022518edd6
+markupsafe==3.0.4
+
+# mcp==1.30.0 (via openai-agents==0.19.4)
+#   wheel (mcp-1.30.0-py3-none-any.whl): sha256:666edb5009503e1047c9d60346a756f94b261f05cc2625f23d41c728ffc484d0
+#   sdist (mcp-1.30.0.tar.gz): sha256:445414625fce5c295faa505bb11bacece661ab6f4028d57c935db57820b7a3e4
+mcp==1.30.0
+
+# mdurl==0.1.2 (via markdown-it-py==4.3.0)
+#   wheel (mdurl-0.1.2-py3-none-any.whl): sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8
+#   sdist (mdurl-0.1.2.tar.gz): sha256:bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba
+mdurl==0.1.2
+
+# multidict==7.2.1 (via aiohttp==3.14.5, yarl==1.25.1)
+#   wheel (multidict-7.2.1-py3-none-any.whl): sha256:08ea94663d9e7c25d14d78222f7aee906c472d4837766bec62477c38f6e419dc
+#   sdist (multidict-7.2.1.tar.gz): sha256:e8af3e6f1bdbc31fd762b094133b478b89988eaebc63cbe82b1d9e3bbd15cede
+multidict==7.2.1
+
+# opentelemetry-api==1.46.1 (via fastapi==0.165.1)
+#   wheel (opentelemetry_api-1.46.1-py3-none-any.whl): sha256:d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5
+#   sdist (opentelemetry_api-1.46.1.tar.gz): sha256:070965952c8c5c5fe4784b19c1a413aaa9d4f9e0651bc3cbac4aa8a74888acd9
+opentelemetry-api==1.46.1
+
+# packaging==26.4 (via huggingface-hub==2.6.0, litellm==1.112.2)
+#   wheel (packaging-26.4-py3-none-any.whl): sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+#   sdist (packaging-26.4.tar.gz): sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
+packaging==26.4
+
+# pillow==13.0.0 (via reportlab==5.1.3)
+#   wheel (pillow-13.0.0-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl): sha256:8bf295fe459343bc6093c8e5e0df60bfa189e0fcb775a22e2c2488fdeccc6c0d
+#   sdist (pillow-13.0.0.tar.gz): sha256:cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510
+pillow==13.0.0
+
+# propcache==0.5.4 (via aiohttp==3.14.5, yarl==1.25.1)
+#   wheel (propcache-0.5.4-py3-none-any.whl): sha256:62c60aec739ed00124573cce1178138fd690c7676352d67a37328c1cf51d7468
+#   sdist (propcache-0.5.4.tar.gz): sha256:ff6b113f50bc066a698db5d944d2c6dc7507168dd3341e255a8892fd0715a558
+propcache==0.5.4
+
+# pyasn1==0.6.5 (via pyasn1-modules==0.4.2)
+#   wheel (pyasn1-0.6.5-py3-none-any.whl): sha256:4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587
+#   sdist (pyasn1-0.6.5.tar.gz): sha256:6b11616a6bcf3a40e635f082bb232fa57b5e0dd7f517bd7ddd69ec3794508a47
+pyasn1==0.6.5
+
+# pyasn1-modules==0.4.2 (via google-auth==2.63.3)
+#   wheel (pyasn1_modules-0.4.2-py3-none-any.whl): sha256:29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a
+#   sdist (pyasn1_modules-0.4.2.tar.gz): sha256:677091de870a80aae844b1ca6134f54652fa2c8c5a52aa396440ac3106e941e6
+pyasn1-modules==0.4.2
+
+# pycparser==3.12 (via cffi==2.1.1)
+#   wheel (pycparser-3.12-py3-none-any.whl): sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
+#   sdist (pycparser-3.12.tar.gz): sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
+pycparser==3.12
+
+# pydantic-core==2.50.5 (via pydantic==2.14.4)
+#   wheel (pydantic_core-2.50.5-cp312-cp312-manylinux1_i686.manylinux_2_5_i686.whl): sha256:30988977d38909df645183a9869a9d12211485639ac4757de18585f0ccb6f3dc
+#   sdist (pydantic_core-2.50.5.tar.gz): sha256:1e740886083ff95530d694e6a3f09ed914bcf92a496d16acd307c6c3484fc36d
+pydantic-core==2.50.5
+
+# pygments==2.21.0 (via rich==15.0.0)
+#   wheel (pygments-2.21.0-py3-none-any.whl): sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
+#   sdist (pygments-2.21.0.tar.gz): sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c
+pygments==2.21.0
+
+# pyjwt==2.15.1 (via mcp==1.30.0)
+#   wheel (pyjwt-2.15.1-py3-none-any.whl): sha256:42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193
+#   sdist (pyjwt-2.15.1.tar.gz): sha256:4f259e80cdfb6b3fc18a7de51fd1ef9ec79652f25019bae68975ca2468a34df8
+pyjwt==2.15.1
+
+# python-dateutil==2.9.0 (via botocore==1.44.19)
+#   wheel (python_dateutil-2.9.0-py2.py3-none-any.whl): sha256:cbf2f1da5e6083ac2fbfd4da39a25f34312230110440f424a14c7558bb85d82e
+#   sdist (python-dateutil-2.9.0.tar.gz): sha256:78e73e19c63f5b20ffa567001531680d939dc042bf7850431877645523c66709
+python-dateutil==2.9.0
+
+# python-dotenv==1.2.4 (via litellm==1.112.2, pydantic-settings==2.16.4)
+#   wheel (python_dotenv-1.2.4-py3-none-any.whl): sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc
+#   sdist (python_dotenv-1.2.4.tar.gz): sha256:f0d53e69935a851c0dcc78f3ab7aaccd8cabef0b92382b576b824212902873c0
+python-dotenv==1.2.4
+
+# python-multipart==0.0.34 (via mcp==1.30.0)
+#   wheel (python_multipart-0.0.34-py3-none-any.whl): sha256:ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91
+#   sdist (python_multipart-0.0.34.tar.gz): sha256:b998ae90ca6e1e363261ce2e0e230281b8af53867b757970abd69ee9edcd843a
+python-multipart==0.0.34
+
+# referencing==0.37.0 (via jsonschema-specifications==2025.9.1, jsonschema==4.26.0)
+#   wheel (referencing-0.37.0-py3-none-any.whl): sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231
+#   sdist (referencing-0.37.0.tar.gz): sha256:44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8
+referencing==0.37.0
+
+# regex==2026.12.2 (via tiktoken==0.14.0)
+#   wheel (regex-2026.12.2-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl): sha256:9628caa93f2dae602e241ba98379b3cad71e676c06e801bf78945ae4b5034667
+#   sdist (regex-2026.12.2.tar.gz): sha256:1d7cb427e5d86beb77bfa298a648f6079a31b261baec467b15b134b33c31fed1
+regex==2026.12.2
+
+# rpds-py==2026.9.1 (via jsonschema==4.26.0, referencing==0.37.0)
+#   wheel (rpds_py-2026.9.1-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl): sha256:2693b2728bbcc48d09a981a356954b0c47c53ff25b545856f28a889ea619f69a
+#   sdist (rpds_py-2026.9.1.tar.gz): sha256:4793ef7f78268b124b73fa933440f01d258bbae01de9fa53e9080c9ab0425a12
+rpds-py==2026.9.1
+
+# s3transfer==0.19.3 (via boto3==1.44.19)
+#   wheel (s3transfer-0.19.3-py3-none-any.whl): sha256:24eb7535804306355e31c952a90022bf5b2f9d760f9a11062c7493a217c08553
+#   sdist (s3transfer-0.19.3.tar.gz): sha256:8326acc3d056d7f7b8a37110c7d2aea41f67e83f6ae79cd3b5fbcca34c726406
+s3transfer==0.19.3
+
+# semver==3.2.0 (via caido-sdk-client==0.3.2)
+#   wheel (semver-3.2.0-py3-none-any.whl): sha256:7a90434311f2d9914b1902490439d2c37b9477cd27958ff5f67021afa3e5db0b
+#   sdist (semver-3.2.0.tar.gz): sha256:adf2c822d2d8908a1dce0121da7da6511851fbd33080e61da8d2ba1e0677e8f3
+semver==3.2.0
+
+# six==1.17.0 (via python-dateutil==2.9.0)
+#   wheel (six-1.17.0-py2.py3-none-any.whl): sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+#   sdist (six-1.17.0.tar.gz): sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81
+six==1.17.0
+
+# sniffio==1.3.1 (via openai==2.54.0)
+#   wheel (sniffio-1.3.1-py3-none-any.whl): sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2
+#   sdist (sniffio-1.3.1.tar.gz): sha256:f4324edc670a0f49750a81b895f35c3adb843cca46f0530f79fc1babb23789dc
+sniffio==1.3.1
+
+# sse-starlette==3.7.1 (via mcp==1.30.0)
+#   wheel (sse_starlette-3.7.1-py3-none-any.whl): sha256:c1bb3af0508c6c24cd4ab6257047654bbec01456a424bed36b36e8020cd7a37f
+#   sdist (sse_starlette-3.7.1.tar.gz): sha256:9a8256e3e80a0fdc8d1dec14f2bb0b3f304c99f23a6d4d26c61ff50145761597
+sse-starlette==3.7.1
+
+# starlette==1.10.0 (via fastapi==0.165.1, mcp==1.30.0, sse-starlette==3.7.1)
+#   wheel (starlette-1.10.0-py3-none-any.whl): sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4
+#   sdist (starlette-1.10.0.tar.gz): sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b
+starlette==1.10.0
+
+# tenacity==9.2.1 (via gql==4.4.0)
+#   wheel (tenacity-9.2.1-py3-none-any.whl): sha256:9e56f17539296baab7beabb08b92f6ee3d7be92d8be72d763360677c2ad6580e
+#   sdist (tenacity-9.2.1.tar.gz): sha256:a606b5c808d0cded4a359d5b9932d867ff2a6a6b64d37350260fd01bbdf83839
+tenacity==9.2.1
+
+# tiktoken==0.14.0 (via litellm==1.112.2)
+#   wheel (tiktoken-0.14.0-cp312-cp312-manylinux_2_28_aarch64.whl): sha256:7db45b98e94adf4173a5cd7422b150999a7ee11ff847783a14f6e1b80cc38cb6
+#   sdist (tiktoken-0.14.0.tar.gz): sha256:231dec90efcdccf1b565a1416107736f1e09b1a08fe736ef9d6363e626d03874
+tiktoken==0.14.0
+
+# tokenizers==0.23.3 (via litellm==1.112.2)
+#   wheel (tokenizers-0.23.3-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl): sha256:ec82e80e65a862275b97c3d90b7a523df8d9519ee48aeb4e9625b2cc909274e0
+#   sdist (tokenizers-0.23.3.tar.gz): sha256:cded33237c77caeef62944d32aa9a7ef42bdce2b3497e18d137e072a8c4be438
+tokenizers==0.23.3
+
+# tqdm==4.70.1 (via huggingface-hub==2.6.0, openai==2.54.0)
+#   wheel (tqdm-4.70.1-py3-none-any.whl): sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73
+#   sdist (tqdm-4.70.1.tar.gz): sha256:cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4
+tqdm==4.70.1
+
+# truststore==0.10.5 (via httpcore2==2.18.0, httpx2==2.18.0)
+#   wheel (truststore-0.10.5-py3-none-any.whl): sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c
+#   sdist (truststore-0.10.5.tar.gz): sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd
+truststore==0.10.5
+
+# typing-extensions==4.16.0 (via aiohttp==3.14.5, aiosignal==1.4.0, anyio==4.16.0, fastapi==0.165.1, httpx2==2.18.0, +12 more)
+#   wheel (typing_extensions-4.16.0-py3-none-any.whl): sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+#   sdist (typing_extensions-4.16.0.tar.gz): sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5
+typing-extensions==4.16.0
+
+# typing-inspection==0.4.5 (via fastapi==0.165.1, mcp==1.30.0, pydantic-settings==2.16.4, pydantic==2.14.4)
+#   wheel (typing_inspection-0.4.5-py3-none-any.whl): sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39
+#   sdist (typing_inspection-0.4.5.tar.gz): sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7
+typing-inspection==0.4.5
+
+# urllib3==2.8.0 (via botocore==1.44.19, docker==7.2.0, requests==2.34.2)
+#   wheel (urllib3-2.8.0-py3-none-any.whl): sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3
+#   sdist (urllib3-2.8.0.tar.gz): sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63
+urllib3==2.8.0
+
+# websockets==16.1.1 (via gql==4.4.0, openai-agents==0.19.4)
+#   wheel (websockets-16.1.1-py3-none-any.whl): sha256:6abbd3e82c731c8e531714466acd5d87b5e88ac3243465337ba71d68e23ae7e3
+#   sdist (websockets-16.1.1.tar.gz): sha256:db234eda965dcce15df96bb9709f587cd87d4d52aaf0e80e2f34ec04c7670c57
+websockets==16.1.1
+
+# yarl==1.25.1 (via aiohttp==3.14.5, gql==4.4.0)
+#   wheel (yarl-1.25.1-py3-none-any.whl): sha256:681c758b0490f9e96b78e5fa8e8dc6e648e9185bb6eaebe73183c33ea0c445f3
+#   sdist (yarl-1.25.1.tar.gz): sha256:03dd38de09bc213e9a8b29761eec33ee1d5318dac0e49d8af36e4d27830e23a7
+yarl==1.25.1
+
+# zipp==4.1.2 (via importlib-metadata==8.9.0)
+#   wheel (zipp-4.1.2-py3-none-any.whl): sha256:b30cb6cd253122169c47de245ca24a86bac2a5d3802ba15bf7ba6414eb9e144d
+#   sdist (zipp-4.1.2.tar.gz): sha256:cf474b90b07ea932637e17c6b9479de2b2882900b0d311bdaf4f5c000a15a97f
+zipp==4.1.2

@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   CheckCircle2,
+  Copy,
   Cpu,
+  ExternalLink,
   EyeOff,
   KeyRound,
   Lock,
@@ -13,6 +15,7 @@ import {
   Terminal,
   UserCheck,
   Wrench,
+  XCircle,
 } from "lucide-react";
 import type {
   AgentRoleConfig,
@@ -132,11 +135,18 @@ export function AiAndReadinessView({
   const [agFallbackProviderId, setAgFallbackProviderId] = useState("provider-openrouter");
   const [agGcpProjectId, setAgGcpProjectId] = useState("");
   const [agGcpLocation, setAgGcpLocation] = useState("us-central1");
-  const [agBusy, setAgBusy] = useState<"probe" | "verify" | "save" | "oauth" | null>(null);
+  const [agPendingAuthUrl, setAgPendingAuthUrl] = useState<string | null>(null);
+  const [agCopiedUrl, setAgCopiedUrl] = useState(false);
+  const [agBusy, setAgBusy] = useState<
+    "probe" | "verify" | "save" | "oauth" | "cli-login" | "cli-cancel" | "logout" | null
+  >(null);
   const [agFeedback, setAgFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
+  const wasCliLoginPendingRef = useRef(false);
 
   const syncAgFormFromStatus = useCallback((st: AntigravityStatusSnapshot) => {
     setAgStatus(st);
+    if (st.cliLoginAuthUrl) setAgPendingAuthUrl(st.cliLoginAuthUrl);
+    else if (!st.cliLoginPending) setAgPendingAuthUrl(null);
     setAgPreferredAuth(st.config.preferredAuthMethod);
     setAgExecutionMode(st.config.executionMode);
     setAgModel(st.config.model);
@@ -161,6 +171,42 @@ export function AiAndReadinessView({
   useEffect(() => {
     void loadAntigravity();
   }, [loadAntigravity]);
+
+  useEffect(() => {
+    const pending = Boolean(agStatus?.cliLoginPending);
+    wasCliLoginPendingRef.current = pending;
+    if (!pending) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          const res = await api.getAntigravityStatus();
+          if (cancelled) return;
+          syncAgFormFromStatus(res.status);
+          if (!res.status.cliLoginPending && wasCliLoginPendingRef.current) {
+            wasCliLoginPendingRef.current = false;
+            setAgPendingAuthUrl(null);
+            if (res.status.cliLoginError) {
+              setAgFeedback({ text: res.status.cliLoginError, isError: true });
+            } else {
+              const verified = await api.verifyAntigravityAccount();
+              if (!cancelled) {
+                syncAgFormFromStatus(verified.status);
+                setAgFeedback({ text: verified.detail, isError: verified.accountAccessStatus !== "verified" });
+                onRefresh();
+              }
+            }
+          }
+        } catch {
+          // Retry on the next poll interval; login remains explicitly pending.
+        }
+      })();
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [agStatus?.cliLoginPending, onRefresh, syncAgFormFromStatus]);
 
   async function handleProbeAntigravity() {
     setAgBusy("probe");
@@ -271,6 +317,63 @@ export function AiAndReadinessView({
       });
     } finally {
       setAgBusy(null);
+    }
+  }
+
+  async function handleStartAgyCliLogin() {
+    setAgBusy("cli-login");
+    setAgFeedback(null);
+    setAgCopiedUrl(false);
+    try {
+      const res = await api.startAntigravityCliLogin();
+      syncAgFormFromStatus(res.status);
+      if (res.authUrl) setAgPendingAuthUrl(res.authUrl);
+      setAgFeedback({ text: res.detail, isError: !res.ok });
+      onRefresh();
+    } catch (err) {
+      setAgFeedback({ text: err instanceof Error ? err.message : "Unable to start official agy sign-in.", isError: true });
+    } finally {
+      setAgBusy(null);
+    }
+  }
+
+  async function handleCancelAgyCliLogin() {
+    setAgBusy("cli-cancel");
+    try {
+      const res = await api.cancelAntigravityCliLogin();
+      setAgPendingAuthUrl(null);
+      syncAgFormFromStatus(res.status);
+      setAgFeedback({ text: res.detail, isError: !res.ok });
+      onRefresh();
+    } catch (err) {
+      setAgFeedback({ text: err instanceof Error ? err.message : "Unable to cancel official agy sign-in.", isError: true });
+    } finally {
+      setAgBusy(null);
+    }
+  }
+
+  async function handleLogoutAntigravity() {
+    setAgBusy("logout");
+    try {
+      const res = await api.logoutAntigravity();
+      setAgPendingAuthUrl(null);
+      syncAgFormFromStatus(res.status);
+      setAgFeedback({ text: res.detail, isError: !res.ok || Boolean(res.stillAuthenticated) });
+      onRefresh();
+    } catch (err) {
+      setAgFeedback({ text: err instanceof Error ? err.message : "Unable to sign out of official agy.", isError: true });
+    } finally {
+      setAgBusy(null);
+    }
+  }
+
+  async function copyAgyAuthUrl(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setAgCopiedUrl(true);
+      window.setTimeout(() => setAgCopiedUrl(false), 2500);
+    } catch {
+      setAgFeedback({ text: "Clipboard access is unavailable; select the displayed official URL and copy it manually." });
     }
   }
 
@@ -1013,6 +1116,11 @@ export function AiAndReadinessView({
                   {agStatus.capabilities.embeddedOAuthNote}
                 </div>
               )}
+              <div className={agStatus.capabilities?.filesystemIsolation === "bubblewrap" ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}>
+                <span className="font-mono font-semibold">CLI filesystem isolation: </span>
+                {agStatus.capabilities?.filesystemIsolation || "unavailable"}
+                {agStatus.capabilities?.filesystemIsolation === "unavailable" && " (install bubblewrap before live agy execution)"}
+              </div>
             </div>
           </div>
         )}
@@ -1057,6 +1165,60 @@ export function AiAndReadinessView({
             >
               Verify Account & Discover Models
             </button>
+            <button
+              type="button"
+              disabled={agBusy !== null}
+              onClick={() => void handleStartAgyCliLogin()}
+              className="rounded-md border border-blue-300 dark:border-blue-800 px-3 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/30 disabled:opacity-50"
+            >
+              {agBusy === "cli-login" ? "Starting agy sign-in..." : "Start agy Browser / SSH Sign-In"}
+            </button>
+            {agStatus?.cliLoginPending && (
+              <button
+                type="button"
+                disabled={agBusy !== null}
+                onClick={() => void handleCancelAgyCliLogin()}
+                className="inline-flex items-center gap-1 rounded-md border border-red-300 dark:border-red-800 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
+              >
+                <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                {agBusy === "cli-cancel" ? "Cancelling..." : "Cancel Sign-In"}
+              </button>
+            )}
+            {(agStatus?.cliLoginPending || agPendingAuthUrl) && (
+              <div className="basis-full rounded border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/20 p-2 text-[11px] text-blue-900 dark:text-blue-200 space-y-2">
+                <div>{agStatus?.cliLoginDetail || "Waiting for the official agy authorization URL. This panel polls until sign-in completes."}</div>
+                {(agStatus?.cliLoginAuthUrl || agPendingAuthUrl) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={agStatus?.cliLoginAuthUrl || agPendingAuthUrl || "#"}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded bg-blue-600 px-2.5 py-1.5 font-medium text-white hover:bg-blue-700"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> Open Official Sign-In
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void copyAgyAuthUrl(agStatus?.cliLoginAuthUrl || agPendingAuthUrl || "")}
+                      className="inline-flex items-center gap-1 rounded border border-blue-300 dark:border-blue-800 px-2.5 py-1.5 font-medium hover:bg-blue-100 dark:hover:bg-blue-950/40"
+                    >
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" /> {agCopiedUrl ? "Copied" : "Copy URL"}
+                    </button>
+                    <span className="select-all break-all font-mono">{agStatus?.cliLoginAuthUrl || agPendingAuthUrl}</span>
+                  </div>
+                )}
+              </div>
+            )}
+            {(agStatus?.isGenuineAntigravityActive || agStatus?.cliLoginPending) && (
+              <button
+                type="button"
+                disabled={agBusy !== null}
+                onClick={() => void handleLogoutAntigravity()}
+                className="rounded-md border border-red-300 dark:border-red-900/60 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
+              >
+                {agBusy === "logout" ? "Signing out..." : "Verify / Sign Out of agy"}
+              </button>
+            )}
           </div>
         </div>
 

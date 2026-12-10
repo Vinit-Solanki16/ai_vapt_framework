@@ -37,11 +37,13 @@ export type ExecutionKind =
 
 export type DynamicVerificationStatus =
   | "not_applicable"
+  | "partial_dynamic"
   | "static_review_only"
   | "gateway_unavailable"
   | "verified_dynamic"
-  | "failed_dynamic"
-  | "partial_dynamic";
+  | "partially_verified_dynamic"
+  | "cancelled_dynamic"
+  | "failed_dynamic";
 
 export type OperatorRole = "admin" | "operator" | "viewer";
 
@@ -892,6 +894,7 @@ export interface AiSecurityFindingMeta {
     | "single_trial_signal"
     | "ai_assisted_triage"
     | "human_verified";
+  evidenceScope?: "application_verified" | "model_response_observation" | "static_code_evidence";
   aiAssistedNote?: string;
 }
 
@@ -906,6 +909,18 @@ export interface AiSecurityEvaluationSummary {
   probeCatalogCount?: number;
   labTargetUsed?: boolean;
   connectionFailed: boolean;
+  lifecycleOutcome?:
+    | "complete"
+    | "partial_probe_failure"
+    | "connection_failed"
+    | "cancelled"
+    | "static_only";
+  evaluatorStatus?:
+    | "not_requested"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "skipped_policy";
   evaluatorInvoked: boolean;
   evaluatorProviderLabel?: string;
   evaluatorModel?: string;
@@ -1062,6 +1077,8 @@ export interface AssistantPendingChange {
   staleConflict?: boolean;
   suggestedTestCommand?: AssistantDiagnosticId;
   protectedPathWarning?: string;
+  requiresProtectedConfirmation?: boolean;
+  rollbackRecovered?: boolean;
   status: "pending_approval" | "applied" | "rejected" | "rolled_back";
   createdAt: string;
   decidedAt?: string;
@@ -1150,7 +1167,9 @@ export interface AntigravityStatusSnapshot {
     localCliExec: boolean;
     managedAgent: boolean;
     supportsStreamJson: boolean;
+    supportsAcp?: boolean;
     supportsMcp: boolean;
+    filesystemIsolation?: "bubblewrap" | "process_only_test" | "unavailable";
     reasoningLevels: AntigravityReasoningLevel[];
     embeddedOAuthSupported: boolean;
     embeddedOAuthNote: string;
@@ -1161,6 +1180,12 @@ export interface AntigravityStatusSnapshot {
   cliVersion?: string;
   cliAuthStatus: "authenticated" | "not_authenticated" | "cli_not_installed" | "unverified";
   cliAuthDetail: string;
+  acpSupported?: boolean;
+  cliLoginPending?: boolean;
+  cliLoginStartedAt?: string;
+  cliLoginAuthUrl?: string;
+  cliLoginDetail?: string;
+  cliLoginError?: string;
   legacyCliWarning?: string;
   agyAdcAuthEnv: boolean;
   gcloudInstalled: boolean;

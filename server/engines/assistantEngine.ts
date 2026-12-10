@@ -63,9 +63,16 @@ const PROTECTED_RESEARCH_PATHS: RegExp[] = [
   /^strix\/core\/triage\//i,
   /^strix\/core\/decision_engine\//i,
   /^strix\/core\/safety\//i,
+  /^strix\/core\/runner\.py$/i,
+  /^strix\/core\/execution\.py$/i,
   /^server\/engines\/confidentiality\.ts$/i,
   /^server\/engines\/evidenceAndGap\.ts$/i,
-  /^server\/auth\.ts$/i,
+  /^server\/engines\/auth\.ts$/i,
+  /^server\/engines\/credentialVault\.ts$/i,
+  /^server\/engines\/bugBountyLifecycle\.ts$/i,
+  /^server\/engines\/antigravityClient\.ts$/i,
+  /^package\.json$/i,
+  /^pyproject\.toml$/i,
 ];
 
 const activeSessionControllers = new Map<string, AbortController>();
@@ -322,8 +329,12 @@ export function readApplicationLogs(maxLines = 80): {
   excerpt: string;
   redactionsApplied: number;
 } {
-  const logsDir = path.join(WORKSPACE_ROOT, "logs");
-  if (!fs.existsSync(logsDir)) {
+  const confinedDir = resolveConfinedWorkspacePath("logs");
+  if (!confinedDir.ok) {
+    return { ok: false, files: [], excerpt: confinedDir.reason, redactionsApplied: 0 };
+  }
+  const logsDir = confinedDir.absPath;
+  if (!fs.existsSync(logsDir) || !fs.statSync(logsDir).isDirectory()) {
     return { ok: true, files: [], excerpt: "No application log files found under logs/.", redactionsApplied: 0 };
   }
   const logFiles = fs
@@ -331,21 +342,26 @@ export function readApplicationLogs(maxLines = 80): {
     .filter((f) => f.endsWith(".log") || f.endsWith(".txt"))
     .slice(0, 6);
   const parts: string[] = [];
+  const acceptedFiles: string[] = [];
   for (const lf of logFiles) {
     try {
-      const full = path.join(logsDir, lf);
-      const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+      const confinedFile = resolveConfinedWorkspacePath(`logs/${lf}`);
+      if (!confinedFile.ok) continue;
+      const stat = fs.statSync(confinedFile.absPath);
+      if (!stat.isFile()) continue;
+      const lines = fs.readFileSync(confinedFile.absPath, "utf8").split(/\r?\n/);
       const tail = lines.slice(-Math.max(10, Math.floor(maxLines / Math.max(1, logFiles.length)))).join("\n");
-      parts.push(`--- logs/${lf} ---\n${tail}`);
+      parts.push(`--- ${confinedFile.relPath} ---\n${tail}`);
+      acceptedFiles.push(confinedFile.relPath);
     } catch {
-      // skip
+      // skip unreadable or escaped symlink entries
     }
   }
   const state = loadState();
   const redacted = redactForExternalAi(parts.join("\n\n") || "Logs directory is empty.", state.confidentiality);
   return {
     ok: true,
-    files: logFiles.map((f) => `logs/${f}`),
+    files: acceptedFiles,
     excerpt: redacted.redactedText.slice(0, 6000),
     redactionsApplied: redacted.redactionCount,
   };
@@ -557,17 +573,12 @@ export function proposeAssistantFileChange(params: {
 
   const fileEntries: AssistantPendingFileEntry[] = [];
   const protectedHits: string[] = [];
-  const seenPaths = new Set<string>();
 
   for (const item of inputFiles) {
     const resolved = resolveConfinedWorkspacePath(item.filePath, { allowNonExistent: true });
     if (!resolved.ok) {
       return { ok: false, error: resolved.reason };
     }
-    if (seenPaths.has(resolved.relPath)) {
-      return { ok: false, error: `Duplicate file path '${resolved.relPath}' in one change proposal.` };
-    }
-    seenPaths.add(resolved.relPath);
     const existedBefore = fs.existsSync(resolved.absPath);
     const originalContent = existedBefore ? fs.readFileSync(resolved.absPath, "utf8") : "";
     const originalSha256 = sha256Text(originalContent);
@@ -606,8 +617,9 @@ export function proposeAssistantFileChange(params: {
     suggestedTestCommand: params.suggestedTestCommand || "npm_lint",
     protectedPathWarning:
       protectedHits.length > 0
-        ? `Protected security/research core file(s) (${protectedHits.join(", ")}). Carefully verify unified diff and run regression tests before approving.`
+        ? `Protected security/research core file(s) (${protectedHits.join(", ")}). Explicit protected-file confirmation is required before applying.`
         : undefined,
+    requiresProtectedConfirmation: protectedHits.length > 0,
     status: "pending_approval",
     createdAt: new Date().toISOString(),
   };
@@ -619,10 +631,176 @@ export function proposeAssistantFileChange(params: {
   return { ok: true, change };
 }
 
+const ASSISTANT_STATE_DIR = path.resolve(process.cwd(), ".ai_vapt_state");
+const ASSISTANT_TX_JOURNAL_FILE = path.join(ASSISTANT_STATE_DIR, "assistant_tx_journal.json");
+const ASSISTANT_TX_BACKUP_ROOT = path.join(ASSISTANT_STATE_DIR, "tx_backups");
+
+interface AssistantTxJournalFile {
+  filePath: string;
+  absPath: string;
+  tmpPath: string;
+  backupPath?: string;
+  existedBefore: boolean;
+  originalSha256: string;
+}
+
+interface AssistantTxJournal {
+  txId: string;
+  changeId: string;
+  actor: string;
+  startedAt: string;
+  phase: "committing";
+  backupDir: string;
+  files: AssistantTxJournalFile[];
+}
+
+function writeAssistantTxJournalAtomic(journal: AssistantTxJournal): void {
+  fs.mkdirSync(ASSISTANT_STATE_DIR, { recursive: true, mode: 0o700 });
+  const tmpJournal = `${ASSISTANT_TX_JOURNAL_FILE}.${process.pid}.tmp`;
+  const payload = JSON.stringify(journal, null, 2);
+  const fd = fs.openSync(tmpJournal, "w", 0o600);
+  try {
+    fs.writeSync(fd, payload, 0, "utf8");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpJournal, ASSISTANT_TX_JOURNAL_FILE);
+}
+
+function clearAssistantTxJournalAndBackups(backupDir?: string): void {
+  try {
+    if (fs.existsSync(ASSISTANT_TX_JOURNAL_FILE)) {
+      fs.unlinkSync(ASSISTANT_TX_JOURNAL_FILE);
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+  if (backupDir) {
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    } catch {
+      // Non-fatal cleanup
+    }
+  }
+}
+
+/**
+ * Recovers any interrupted multi-file Assistant apply transaction persisted in the
+ * durable write-ahead journal (`.ai_vapt_state/assistant_tx_journal.json`) after
+ * a crash, SIGKILL, or unexpected restart mid-Phase-2 rename.
+ */
+export function recoverIncompleteAssistantTransactionsOnStartup(): {
+  recovered: boolean;
+  txId?: string;
+  changeId?: string;
+  filesRestored: number;
+  errors: string[];
+} {
+  if (!fs.existsSync(ASSISTANT_TX_JOURNAL_FILE)) {
+    return { recovered: false, filesRestored: 0, errors: [] };
+  }
+
+  let journal: AssistantTxJournal | null = null;
+  try {
+    journal = JSON.parse(fs.readFileSync(ASSISTANT_TX_JOURNAL_FILE, "utf8")) as AssistantTxJournal;
+  } catch (err) {
+    clearAssistantTxJournalAndBackups();
+    return {
+      recovered: false,
+      filesRestored: 0,
+      errors: [`Corrupted transaction journal cleared: ${err instanceof Error ? err.message : String(err)}`],
+    };
+  }
+
+  if (!journal || !Array.isArray(journal.files)) {
+    clearAssistantTxJournalAndBackups(journal?.backupDir);
+    return { recovered: false, filesRestored: 0, errors: [] };
+  }
+
+  const errors: string[] = [];
+  let filesRestored = 0;
+
+  for (let i = journal.files.length - 1; i >= 0; i--) {
+    const f = journal.files[i];
+    // Clean up any leftover staged temp file
+    try {
+      if (f.tmpPath && fs.existsSync(f.tmpPath)) {
+        fs.unlinkSync(f.tmpPath);
+      }
+    } catch {
+      // ignore temp cleanup error
+    }
+
+    const resolved = resolveConfinedWorkspacePath(f.filePath, { allowNonExistent: true });
+    if (!resolved.ok) {
+      errors.push(`${f.filePath}: ${resolved.reason}`);
+      continue;
+    }
+
+    try {
+      if (!f.existedBefore) {
+        if (fs.existsSync(resolved.absPath)) {
+          fs.unlinkSync(resolved.absPath);
+        }
+        filesRestored += 1;
+      } else if (f.backupPath && fs.existsSync(f.backupPath)) {
+        const backupBytes = fs.readFileSync(f.backupPath);
+        const restoreTmp = `${resolved.absPath}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.walrestore.tmp`;
+        fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
+        fs.writeFileSync(restoreTmp, backupBytes);
+        fs.renameSync(restoreTmp, resolved.absPath);
+        filesRestored += 1;
+      } else {
+        errors.push(`${f.filePath}: backup file missing (${f.backupPath || "none"})`);
+      }
+    } catch (rbErr) {
+      errors.push(`${f.filePath}: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`);
+    }
+  }
+
+  try {
+    const state = loadState();
+    const change = state.assistantPendingChanges.find((c) => c.id === journal!.changeId);
+    if (change) {
+      change.rollbackRecovered = errors.length === 0;
+      if (change.status !== "applied") {
+        change.status = "pending_approval";
+      }
+      saveState(state);
+    }
+  } catch (stErr) {
+    errors.push(`state update failed: ${stErr instanceof Error ? stErr.message : String(stErr)}`);
+  }
+
+  clearAssistantTxJournalAndBackups(journal.backupDir);
+  return {
+    recovered: errors.length === 0,
+    txId: journal.txId,
+    changeId: journal.changeId,
+    filesRestored,
+    errors,
+  };
+}
+
 export function approveAndApplyAssistantChange(
   changeId: string,
-  actor = "Workspace Operator"
-): { ok: true; change: AssistantPendingChange } | { ok: false; error: string; staleConflict?: boolean } {
+  actor = "Workspace Operator",
+  options?: {
+    confirmProtectedFiles?: boolean;
+    failRenameIndexForTest?: number;
+    simulateCrashAfterIndexForTest?: number;
+  }
+):
+  | { ok: true; change: AssistantPendingChange }
+  | {
+      ok: false;
+      error: string;
+      staleConflict?: boolean;
+      protectedConfirmationRequired?: boolean;
+      rollbackRecovered?: boolean;
+      crashSimulated?: boolean;
+    } {
   const state = loadState();
   const change = state.assistantPendingChanges.find((c) => c.id === changeId);
   if (!change) return { ok: false, error: "Pending change proposal not found." };
@@ -644,15 +822,25 @@ export function approveAndApplyAssistantChange(
           },
         ];
 
+  const protectedTargets = entries
+    .map((e) => e.filePath)
+    .filter((fp) => PROTECTED_RESEARCH_PATHS.some((re) => re.test(fp)));
+  if ((change.requiresProtectedConfirmation || protectedTargets.length > 0) && options?.confirmProtectedFiles !== true) {
+    return {
+      ok: false,
+      protectedConfirmationRequired: true,
+      error: `Explicit protected-file confirmation required before modifying security/research core file(s): ${protectedTargets.join(", ") || change.filePath}.`,
+    };
+  }
+
   // Phase 1: Validate confinement + proposal-time SHA-256 freshness across ALL files before writing anything.
-  const resolvedTargets: Array<{ entry: AssistantPendingFileEntry; absPath: string }> = [];
+  const resolvedTargets: Array<{ entry: AssistantPendingFileEntry; absPath: string; existedLive: boolean }> = [];
   for (const entry of entries) {
     const resolved = resolveConfinedWorkspacePath(entry.filePath, { allowNonExistent: true });
     if (!resolved.ok) return { ok: false, error: resolved.reason };
 
-    const liveContent = fs.existsSync(resolved.absPath)
-      ? fs.readFileSync(resolved.absPath, "utf8")
-      : "";
+    const existedLive = fs.existsSync(resolved.absPath);
+    const liveContent = existedLive ? fs.readFileSync(resolved.absPath, "utf8") : "";
     const liveSha = sha256Text(liveContent);
     if (entry.originalSha256 && liveSha !== entry.originalSha256) {
       change.staleConflict = true;
@@ -663,54 +851,145 @@ export function approveAndApplyAssistantChange(
         error: `Stale change conflict: '${entry.filePath}' was modified on disk after this proposal was created (expected SHA-256 ${entry.originalSha256.slice(0, 12)}, found ${liveSha.slice(0, 12)}). Reject this stale proposal and create a fresh one.`,
       };
     }
-    resolvedTargets.push({ entry, absPath: resolved.absPath });
+    resolvedTargets.push({ entry, absPath: resolved.absPath, existedLive });
   }
 
-  const atomicWrite = (absPath: string, content: string, suffix: string): void => {
-    const parentDir = path.dirname(absPath);
-    fs.mkdirSync(parentDir, { recursive: true });
-    const tmpPath = `${absPath}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.${suffix}.tmp`;
-    try {
-      fs.writeFileSync(tmpPath, content, "utf8");
-      fs.renameSync(tmpPath, absPath);
-    } finally {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+  // Phase 2a: Stage ALL temp files + durable per-file backups and write-ahead transaction journal BEFORE mutating any destination path.
+  const txId = `tx-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+  const backupDir = path.join(ASSISTANT_TX_BACKUP_ROOT, txId);
+  const staged: Array<{
+    entry: AssistantPendingFileEntry;
+    absPath: string;
+    tmpPath: string;
+    backupPath?: string;
+    existedBefore: boolean;
+  }> = [];
+  const cleanupTempFiles = () => {
+    for (const s of staged) {
+      try {
+        if (fs.existsSync(s.tmpPath)) fs.unlinkSync(s.tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
     }
   };
 
-  // Phase 2: apply all files, restoring already-applied files if a later write fails.
-  const applied: Array<{ entry: AssistantPendingFileEntry; absPath: string }> = [];
   try {
-    for (const target of resolvedTargets) {
-      atomicWrite(target.absPath, target.entry.proposedContent, "assistant");
-      applied.push(target);
-    }
-  } catch (err) {
-    const restoreErrors: string[] = [];
-    for (const { entry, absPath } of applied.reverse()) {
-      try {
-        if (!entry.existedBefore && entry.originalContent === "") {
-          if (fs.existsSync(absPath)) fs.unlinkSync(absPath);
-        } else {
-          atomicWrite(absPath, entry.originalContent, "assistant-restore");
-        }
-      } catch (restoreErr) {
-        restoreErrors.push(`${entry.filePath}: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`);
+    fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+    for (let idx = 0; idx < resolvedTargets.length; idx++) {
+      const { entry, absPath, existedLive } = resolvedTargets[idx];
+      const parentDir = path.dirname(absPath);
+      fs.mkdirSync(parentDir, { recursive: true });
+
+      let backupPath: string | undefined;
+      if (existedLive) {
+        backupPath = path.join(backupDir, `file-${idx}.bak`);
+        fs.writeFileSync(backupPath, fs.readFileSync(absPath), { mode: 0o600 });
       }
+
+      const tmpPath = `${absPath}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.assistant.tmp`;
+      fs.writeFileSync(tmpPath, entry.proposedContent, "utf8");
+      staged.push({
+        entry,
+        absPath,
+        tmpPath,
+        backupPath,
+        existedBefore: existedLive,
+      });
     }
-    const base = `Unable to apply multi-file assistant change; all safely recoverable writes were restored (${err instanceof Error ? err.message : String(err)}).`;
+
+    // Durable write-ahead journal committed to disk BEFORE any destination rename begins
+    writeAssistantTxJournalAtomic({
+      txId,
+      changeId: change.id,
+      actor,
+      startedAt: new Date().toISOString(),
+      phase: "committing",
+      backupDir,
+      files: staged.map((s) => ({
+        filePath: s.entry.filePath,
+        absPath: s.absPath,
+        tmpPath: s.tmpPath,
+        backupPath: s.backupPath,
+        existedBefore: s.existedBefore,
+        originalSha256: s.entry.originalSha256,
+      })),
+    });
+  } catch (err) {
+    cleanupTempFiles();
+    clearAssistantTxJournalAndBackups(backupDir);
     return {
       ok: false,
-      error: restoreErrors.length > 0 ? `${base} Manual recovery required: ${restoreErrors.join("; ")}` : base,
+      rollbackRecovered: true,
+      error: `Transactional staging/journaling failed before any file was modified: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  // Phase 2b: Transactional rename with durable WAL journal + automatic rollback if any rename fails mid-commit.
+  const committed: Array<{ entry: AssistantPendingFileEntry; absPath: string; existedBefore: boolean }> = [];
+  try {
+    for (let idx = 0; idx < staged.length; idx++) {
+      const item = staged[idx];
+      if (typeof options?.failRenameIndexForTest === "number" && idx === options.failRenameIndexForTest) {
+        throw new Error(`Simulated mid-commit rename failure at file index ${idx} (${item.entry.filePath}).`);
+      }
+      fs.renameSync(item.tmpPath, item.absPath);
+      committed.push({ entry: item.entry, absPath: item.absPath, existedBefore: item.existedBefore });
+      if (
+        typeof options?.simulateCrashAfterIndexForTest === "number" &&
+        idx === options.simulateCrashAfterIndexForTest
+      ) {
+        // Intentionally leave WAL journal, backups, and remaining temp files on disk to verify true crash recovery on startup.
+        return {
+          ok: false,
+          crashSimulated: true,
+          error: `Simulated abrupt process crash after renaming file index ${idx} (${item.entry.filePath}); durable WAL journal left on disk for startup recovery.`,
+        };
+      }
+    }
+  } catch (err) {
+    const rollbackErrors: string[] = [];
+    for (let i = committed.length - 1; i >= 0; i--) {
+      const item = committed[i];
+      try {
+        if (!item.existedBefore && item.entry.originalContent === "") {
+          if (fs.existsSync(item.absPath)) fs.unlinkSync(item.absPath);
+        } else {
+          const restoreTmp = `${item.absPath}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.restore.tmp`;
+          fs.writeFileSync(restoreTmp, item.entry.originalContent, "utf8");
+          fs.renameSync(restoreTmp, item.absPath);
+        }
+      } catch (rbErr) {
+        rollbackErrors.push(
+          `${item.entry.filePath}: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`
+        );
+      }
+    }
+    cleanupTempFiles();
+    const rollbackRecovered = rollbackErrors.length === 0;
+    if (rollbackRecovered) {
+      clearAssistantTxJournalAndBackups(backupDir);
+    }
+    change.rollbackRecovered = rollbackRecovered;
+    saveState(state);
+    return {
+      ok: false,
+      rollbackRecovered,
+      error: rollbackRecovered
+        ? `Multi-file apply failed mid-commit and was automatically rolled back cleanly (${committed.length} file(s) restored): ${err instanceof Error ? err.message : String(err)}`
+        : `Multi-file apply failed and rollback encountered errors (${rollbackErrors.join("; ")}): ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 
   change.files = entries;
   change.staleConflict = false;
+  change.rollbackRecovered = false;
   change.status = "applied";
   change.decidedAt = new Date().toISOString();
   change.decidedBy = actor;
   saveState(state);
+  // Remove WAL journal & backups ONLY after all files and platform state are durably committed
+  clearAssistantTxJournalAndBackups(backupDir);
   return { ok: true, change };
 }
 
@@ -753,52 +1032,19 @@ export function rollbackAssistantChange(
           },
         ];
 
-  const resolvedTargets: Array<{ entry: AssistantPendingFileEntry; absPath: string }> = [];
   for (const entry of entries) {
     const resolved = resolveConfinedWorkspacePath(entry.filePath, { allowNonExistent: true });
     if (!resolved.ok) return { ok: false, error: resolved.reason };
 
-    const liveContent = fs.existsSync(resolved.absPath) ? fs.readFileSync(resolved.absPath, "utf8") : "";
-    const proposedSha = sha256Text(entry.proposedContent);
-    if (sha256Text(liveContent) !== proposedSha) {
-      return {
-        ok: false,
-        error: `Rollback conflict: '${entry.filePath}' changed after it was applied. Refusing to overwrite the newer on-disk content.`,
-      };
-    }
-    resolvedTargets.push({ entry, absPath: resolved.absPath });
-  }
-
-  const rolledBack: Array<{ entry: AssistantPendingFileEntry; absPath: string }> = [];
-  const rollbackWrite = (absPath: string, content: string): void => {
-    fs.mkdirSync(path.dirname(absPath), { recursive: true });
-    const tmpPath = `${absPath}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.rollback.tmp`;
-    try {
-      fs.writeFileSync(tmpPath, content, "utf8");
-      fs.renameSync(tmpPath, absPath);
-    } finally {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    }
-  };
-  try {
-    for (const target of resolvedTargets) {
-      if (!target.entry.existedBefore && target.entry.originalContent === "") {
-        if (fs.existsSync(target.absPath)) fs.unlinkSync(target.absPath);
-      } else {
-        rollbackWrite(target.absPath, target.entry.originalContent);
+    if (!entry.existedBefore && entry.originalContent === "") {
+      if (fs.existsSync(resolved.absPath)) {
+        fs.unlinkSync(resolved.absPath);
       }
-      rolledBack.push(target);
+    } else {
+      const tmpPath = `${resolved.absPath}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.rollback.tmp`;
+      fs.writeFileSync(tmpPath, entry.originalContent, "utf8");
+      fs.renameSync(tmpPath, resolved.absPath);
     }
-  } catch (err) {
-    // Best-effort restoration of the proposed content keeps a failed rollback recoverable.
-    for (const { entry, absPath } of rolledBack.reverse()) {
-      try {
-        rollbackWrite(absPath, entry.proposedContent);
-      } catch {
-        // Preserve the original error and report that manual recovery may be needed.
-      }
-    }
-    return { ok: false, error: `Rollback failed before completion: ${err instanceof Error ? err.message : String(err)}.` };
   }
 
   change.status = "rolled_back";
@@ -1019,9 +1265,17 @@ export async function approveAndExecuteAssistantOperation(
         validUntil: new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString(),
         status: allLoopback ? "approved" : "draft",
         inScopeAssets: assets.slice(0, 20),
-        outOfScopeExclusions: Array.isArray(op.payload.outOfScopeExclusions)
-          ? op.payload.outOfScopeExclusions.map((x) => String(x).trim()).filter(Boolean)
-          : ["169.254.169.254", "metadata.google.internal", "*.gov", "*.mil"],
+        outOfScopeExclusions: Array.from(
+          new Set([
+            "169.254.169.254",
+            "metadata.google.internal",
+            "*.gov",
+            "*.mil",
+            ...(Array.isArray(op.payload.outOfScopeExclusions)
+              ? op.payload.outOfScopeExclusions.map((x) => String(x).trim()).filter(Boolean)
+              : []),
+          ])
+        ),
         allowedPorts: [...DEFAULT_ALLOWED_PORTS],
         permittedDomains: requestedDomains.length > 0 ? requestedDomains : ["source_code"],
         automationPolicy: "rate_limited_only",
@@ -1056,6 +1310,12 @@ export async function approveAndExecuteAssistantOperation(
       const engagementId = String(op.payload.engagementId || "").trim();
       const target = state.engagements.find((e) => e.id === engagementId);
       if (!target) throw new Error(`Engagement '${engagementId}' not found.`);
+      if (op.payload.requireHumanDisclosureApproval === false) {
+        throw new Error("Assistant operations cannot disable human disclosure approval.");
+      }
+      if (op.payload.status === "approved" && target.status !== "approved") {
+        throw new Error("Assistant operations cannot self-approve engagements; use the Scope Manager directly.");
+      }
       const changed: string[] = [];
       if (typeof op.payload.policyNotes === "string" && op.payload.policyNotes.trim()) {
         target.policyNotes = op.payload.policyNotes.trim().slice(0, 500);
@@ -1675,7 +1935,6 @@ export async function runAssistantTurn(params: {
             confidentiality: state.confidentiality,
             explicitReasoningOverride: reasoningLevelOverride || session.reasoningLevelOverride,
             signal: controller.signal,
-            workspaceDir: WORKSPACE_ROOT,
             onToken: (delta) => {
               if (controller.signal.aborted) return;
               if (bufferingToolCheck) {

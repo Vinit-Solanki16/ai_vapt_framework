@@ -947,6 +947,32 @@ export const api = {
       { method: "POST" }
     ),
 
+  startAntigravityCliLogin: () =>
+    jsonFetch<{
+      ok: boolean;
+      pending: boolean;
+      verified?: boolean;
+      authUrl?: string;
+      detail: string;
+      status: AntigravityStatusSnapshot;
+    }>("/api/v2/ai/antigravity/cli-login", { method: "POST" }),
+
+  cancelAntigravityCliLogin: () =>
+    jsonFetch<{
+      ok: boolean;
+      terminated: boolean;
+      detail: string;
+      status: AntigravityStatusSnapshot;
+    }>("/api/v2/ai/antigravity/cli-login/cancel", { method: "POST" }),
+
+  logoutAntigravity: () =>
+    jsonFetch<{
+      ok: boolean;
+      stillAuthenticated?: boolean;
+      detail: string;
+      status: AntigravityStatusSnapshot;
+    }>("/api/v2/ai/antigravity/logout", { method: "POST" }),
+
   // =========================================================================
   // Feature 2: AI-VAPT Application Assistant
   // =========================================================================

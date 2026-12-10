@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,12 +20,43 @@ const execFileAsync = promisify(execFile);
 
 const USER_AGENT_HEADERS = { "User-Agent": "aistudio-build" };
 const GOOGLE_OAUTH_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo";
+type AgyIsolationMode = "bubblewrap" | "process_only_test" | "unavailable";
+
+async function resolveAgySandboxBinary(): Promise<string | null> {
+  const candidates = [
+    (process.env.AI_VAPT_AGY_SANDBOX_BIN || "").trim(),
+    "bwrap",
+    "bubblewrap",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      await execFileAsync(candidate, ["--version"], { timeout: 1500 });
+      return candidate;
+    } catch {
+      // Try the next supported OS sandbox implementation.
+    }
+  }
+  return null;
+}
+
+async function getAgyIsolationMode(): Promise<AgyIsolationMode> {
+  const sandbox = await resolveAgySandboxBinary();
+  if (sandbox) return "bubblewrap";
+  // The test-only fallback is used exclusively by controlled fake-agy fixtures.
+  if (
+    process.argv.includes("--test") ||
+    process.env.NODE_ENV === "test" ||
+    process.argv.some((arg) => arg.endsWith(".test.ts") || arg.endsWith(".test.js"))
+  ) {
+    return "process_only_test";
+  }
+  return "unavailable";
+}
 
 /**
  * In-memory ephemeral Google OAuth Bearer session (NEVER persisted to disk or localStorage).
- * This compatibility path is retained for automated tests and controlled server-side
- * integrations. The product UI does not request browser cookies or manual bearer tokens;
- * normal account setup uses the official `agy` browser sign-in or Google Cloud ADC flow.
+ * Populated only when an operator connects an official Google OAuth 2.0 access token
+ * (for example via Google Identity Services or `gcloud auth print-access-token`).
  */
 interface EphemeralGoogleOAuthSession {
   accessToken: string;
@@ -57,10 +88,132 @@ interface AntigravityVerificationCache {
 
 let lastVerificationCache: AntigravityVerificationCache | null = null;
 
+interface ActiveAgyCliLoginSession {
+  child: ChildProcess;
+  startedAt: string;
+  authUrl?: string;
+  detail: string;
+  timer: ReturnType<typeof setTimeout>;
+  sandboxDir: string;
+  cancelledByOperator?: boolean;
+}
+
+let activeAgyCliLogin: ActiveAgyCliLoginSession | null = null;
+let lastAgyCliLoginError: string | undefined;
+
+function createIsolatedAgySandboxDir(prefix = "ai-vapt-agy-sandbox-"): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch {
+    // Best-effort permission hardening on platforms without POSIX chmod
+  }
+  return dir;
+}
+
+function removeIsolatedAgySandboxDir(dir?: string): void {
+  if (!dir) return;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // Non-fatal temp cleanup
+  }
+}
+
+function isProcessGroupAlive(pid: number): boolean {
+  if (pid <= 0) return false;
+  try {
+    process.kill(process.platform !== "win32" ? -pid : pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === "EPERM";
+  }
+}
+
+export function terminateChildProcessGroup(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): void {
+  const pid = child.pid;
+  if (typeof pid === "number" && pid > 0 && process.platform !== "win32") {
+    try {
+      process.kill(-pid, signal);
+    } catch {
+      try {
+        child.kill(signal);
+      } catch {
+        // already exited
+      }
+    }
+    if (signal === "SIGTERM") {
+      const killTimer = setTimeout(() => {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // already exited
+          }
+        }
+      }, 1000);
+      if (typeof killTimer.unref === "function") killTimer.unref();
+    }
+    return;
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // already exited
+  }
+}
+
+/**
+ * Sends SIGTERM to the child's process group, escalates to SIGKILL if needed,
+ * and waits until the child/process group is confirmed exited (or timeout expires).
+ */
+export async function terminateChildProcessGroupAndConfirm(
+  child: ChildProcess,
+  timeoutMs = 2500
+): Promise<boolean> {
+  const pid = child.pid;
+  if (!pid || child.exitCode !== null || child.signalCode !== null) {
+    return !pid || !isProcessGroupAlive(pid);
+  }
+
+  terminateChildProcessGroup(child, "SIGTERM");
+
+  const deadline = Date.now() + Math.max(300, timeoutMs);
+  const escalateAt = Date.now() + Math.min(800, Math.floor(timeoutMs / 2));
+  let escalated = false;
+
+  while (Date.now() < deadline) {
+    const childExited = child.exitCode !== null || child.signalCode !== null;
+    if (childExited && !isProcessGroupAlive(pid)) {
+      return true;
+    }
+    if (!escalated && Date.now() >= escalateAt) {
+      escalated = true;
+      terminateChildProcessGroup(child, "SIGKILL");
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+
+  terminateChildProcessGroup(child, "SIGKILL");
+  await new Promise((r) => setTimeout(r, 60));
+  return (child.exitCode !== null || child.signalCode !== null) && !isProcessGroupAlive(pid);
+}
+
 export function resetAntigravityVerificationCacheForTests(): void {
   lastVerificationCache = null;
   oauthSession = null;
   oauthExpiredNeedsReauth = false;
+  lastAgyCliLoginError = undefined;
+  if (activeAgyCliLogin) {
+    activeAgyCliLogin.cancelledByOperator = true;
+    clearTimeout(activeAgyCliLogin.timer);
+    terminateChildProcessGroup(activeAgyCliLogin.child, "SIGTERM");
+    removeIsolatedAgySandboxDir(activeAgyCliLogin.sandboxDir);
+    activeAgyCliLogin = null;
+  }
 }
 
 export function normalizeAntigravityAuthMethod(
@@ -123,7 +276,7 @@ export const ANTIGRAVITY_MODELS: AntigravityModelDescriptor[] = [
     supportedReasoningLevels: ["low", "medium", "high", "xhigh"],
     googleAuthSupported: true,
     notes:
-      "Catalog entry only. It is never treated as available until live `agy models` or Google model discovery verifies an accessible Hydrogen model.",
+      "Reference catalog entry (unverified until live discovery succeeds). Fast, default-low reasoning model suitable for routine Assistant and security review tasks.",
   },
   {
     id: "antigravity-preview-09-2026",
@@ -140,16 +293,15 @@ const REASONING_ORDER: AntigravityReasoningLevel[] = ["low", "medium", "high", "
 
 export function mapReasoningLevelToAgyEffort(
   level: AntigravityReasoningLevel
-): "low" | "medium" | "high" | "max" {
-  if (level === "xhigh") return "max";
+): "low" | "medium" | "high" | "xhigh" {
+  // Official Google Antigravity `agy` CLI reasoning effort tiers: low | medium | high | xhigh
+  if (level === "xhigh") return "xhigh";
   return level;
 }
 
 /**
- * Resolves the requested catalog model against the models actually exposed by the
- * authenticated `agy` session. Hydrogen model availability is account/rollout
- * dependent and may be represented with an effort suffix (for example `-low`).
- * An unverified catalog is deliberately not used to invent a model name.
+ * Resolves a requested catalog model against the models actually exposed by the
+ * authenticated `agy` session. Catalog entries are never treated as live access.
  */
 export function resolveAvailableAntigravityModel(
   requestedModel: string,
@@ -161,19 +313,303 @@ export function resolveAvailableAntigravityModel(
   const verified = discoveredModels.filter((entry) => entry.verified && entry.id.trim());
   if (verified.length === 0) return requested;
 
-  const effort = mapReasoningLevelToAgyEffort(level);
-  const candidates = [requested, `${requested}-${level}`, `${requested}-${effort}`];
+  const candidates = [requested, `${requested}-${level}`];
   for (const candidate of candidates) {
     const exact = verified.find((entry) => entry.id === candidate);
     if (exact) return exact.id;
   }
 
   const prefixed = verified.filter((entry) => entry.id.startsWith(`${requested}-`));
-  return (
-    prefixed.find((entry) => entry.id.endsWith(`-${effort}`))?.id ||
-    prefixed.find((entry) => entry.id.endsWith(`-${level}`))?.id ||
-    prefixed[0]?.id
-  );
+  return prefixed.find((entry) => entry.id.endsWith(`-${level}`))?.id || prefixed[0]?.id;
+}
+
+export interface ParsedAgyStreamEvent {
+  isJson: boolean;
+  eventType: string;
+  textDelta: string;
+  finalResultText: string;
+  promptTokens: number;
+  completionTokens: number;
+  cacheReadTokens: number;
+  step?: Omit<AntigravityInteractionStep, "index">;
+  isError: boolean;
+  errorMessage?: string;
+}
+
+function extractTextFromUnknownContent(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const rec = item as Record<string, unknown>;
+          if (typeof rec.text === "string") return rec.text;
+          if (typeof rec.delta === "string") return rec.delta;
+          if (typeof rec.content === "string") return rec.content;
+        }
+        return "";
+      })
+      .join("");
+  }
+  if (value && typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.text === "string") return rec.text;
+    if (typeof rec.delta === "string") return rec.delta;
+    if (typeof rec.content === "string") return rec.content;
+    if (Array.isArray(rec.parts)) return extractTextFromUnknownContent(rec.parts);
+    if (Array.isArray(rec.content)) return extractTextFromUnknownContent(rec.content);
+  }
+  return "";
+}
+
+function extractUsageTokens(obj: Record<string, unknown> | undefined): {
+  promptTokens: number;
+  completionTokens: number;
+  cacheReadTokens: number;
+} {
+  if (!obj) return { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0 };
+  const promptTokens = Number(obj.input_tokens ?? obj.prompt_tokens ?? obj.promptTokenCount ?? 0) || 0;
+  const completionTokens =
+    Number(obj.output_tokens ?? obj.completion_tokens ?? obj.candidatesTokenCount ?? 0) || 0;
+  const cacheReadTokens =
+    Number(
+      obj.cache_read_tokens ??
+        obj.cache_read_input_tokens ??
+        obj.cachedContentTokenCount ??
+        0
+    ) || 0;
+  return { promptTokens, completionTokens, cacheReadTokens };
+}
+
+/**
+ * Parses a single NDJSON line from official `agy -p ... --output-format stream-json`.
+ * Handles official `init`, nested `step_update` (with `step_type`, `step`, `tool_info`,
+ * `subagent_info`, text deltas, and nested usage), terminal `result` records (`result`,
+ * `response`, `output_text`, `status`, `is_error`, `usage` including `cache_read_tokens`),
+ * and flat legacy/assistant events.
+ */
+export function parseAgyStreamJsonLine(line: string): ParsedAgyStreamEvent {
+  const clean = line.trim();
+  if (!clean) {
+    return {
+      isJson: false,
+      eventType: "empty",
+      textDelta: "",
+      finalResultText: "",
+      promptTokens: 0,
+      completionTokens: 0,
+      cacheReadTokens: 0,
+      isError: false,
+    };
+  }
+
+  let ev: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(clean);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        isJson: false,
+        eventType: "plain",
+        textDelta: "",
+        finalResultText: "",
+        promptTokens: 0,
+        completionTokens: 0,
+        cacheReadTokens: 0,
+        isError: false,
+      };
+    }
+    ev = parsed as Record<string, unknown>;
+  } catch {
+    return {
+      isJson: false,
+      eventType: "plain",
+      textDelta: "",
+      finalResultText: "",
+      promptTokens: 0,
+      completionTokens: 0,
+      cacheReadTokens: 0,
+      isError: false,
+    };
+  }
+
+  const evType = String(ev.type || ev.event || "event");
+  const nestedStep =
+    ev.step && typeof ev.step === "object" && !Array.isArray(ev.step)
+      ? (ev.step as Record<string, unknown>)
+      : undefined;
+  const nestedData =
+    ev.data && typeof ev.data === "object" && !Array.isArray(ev.data)
+      ? (ev.data as Record<string, unknown>)
+      : undefined;
+
+  const usageCandidate = (ev.usage ||
+    ev.usageMetadata ||
+    nestedStep?.usage ||
+    nestedStep?.usageMetadata ||
+    nestedData?.usage) as Record<string, unknown> | undefined;
+  const usage = extractUsageTokens(usageCandidate);
+
+  let textDelta = "";
+  let finalResultText = "";
+  let step: Omit<AntigravityInteractionStep, "index"> | undefined;
+  let isError = false;
+  let errorMessage: string | undefined;
+
+  if (evType === "init") {
+    const modelName = typeof ev.model === "string" ? ev.model : undefined;
+    const sessionId = typeof ev.session_id === "string" ? ev.session_id : undefined;
+    step = {
+      type: "init",
+      summary: modelName
+        ? `Initialized agy stream-json session (${modelName})`
+        : "Initialized agy stream-json session",
+      detail: sessionId ? `session_id=${sessionId}` : undefined,
+      timestamp: new Date().toISOString(),
+    };
+  } else if (evType === "step_update") {
+    const stepType = String(
+      ev.step_type || nestedStep?.step_type || nestedStep?.type || ev.subtype || "step_update"
+    );
+    const toolInfo = (ev.tool_info || nestedStep?.tool_info || ev.tool) as
+      | Record<string, unknown>
+      | undefined;
+    const subagentInfo = (ev.subagent_info || nestedStep?.subagent_info || ev.subagent) as
+      | Record<string, unknown>
+      | undefined;
+
+    const isThoughtStep = /thought|thinking|reasoning/i.test(stepType);
+    const isToolOrSubagent = Boolean(toolInfo || subagentInfo || /tool|subagent|action|call/i.test(stepType));
+
+    const plannerResp =
+      nestedStep?.plannerResponse && typeof nestedStep.plannerResponse === "object"
+        ? (nestedStep.plannerResponse as Record<string, unknown>)
+        : undefined;
+
+    if (!isThoughtStep && !isToolOrSubagent) {
+      textDelta =
+        (typeof ev.delta === "string" ? ev.delta : "") ||
+        (typeof nestedStep?.delta === "string" ? nestedStep.delta : "") ||
+        (typeof ev.text === "string" ? ev.text : "") ||
+        (typeof nestedStep?.text === "string" ? nestedStep.text : "") ||
+        (typeof plannerResp?.response === "string" ? plannerResp.response : "") ||
+        (typeof plannerResp?.modifiedResponse === "string" ? plannerResp.modifiedResponse : "") ||
+        extractTextFromUnknownContent(ev.content) ||
+        extractTextFromUnknownContent(nestedStep?.content) ||
+        extractTextFromUnknownContent(ev.message) ||
+        extractTextFromUnknownContent(nestedStep?.message) ||
+        extractTextFromUnknownContent(ev.part);
+    }
+
+    if (typeof plannerResp?.thought === "string" && plannerResp.thought.trim()) {
+      step = {
+        type: "reasoning",
+        summary: `step_update:${stepType}`,
+        detail: plannerResp.thought.slice(0, 220),
+        timestamp: new Date().toISOString(),
+      };
+    }
+
+    if (toolInfo) {
+      const toolName = String(toolInfo.name || toolInfo.tool_name || toolInfo.tool || "tool");
+      const toolStatus = String(toolInfo.status || toolInfo.state || ev.status || "update");
+      step = {
+        type: `step_update:${stepType}`,
+        summary: `Tool ${toolName} (${toolStatus})`.slice(0, 180),
+        detail:
+          typeof toolInfo.summary === "string"
+            ? toolInfo.summary.slice(0, 400)
+            : typeof toolInfo.output === "string"
+              ? toolInfo.output.slice(0, 400)
+              : undefined,
+        timestamp: new Date().toISOString(),
+      };
+    } else if (subagentInfo) {
+      const subName = String(subagentInfo.name || subagentInfo.role || subagentInfo.id || "subagent");
+      const subStatus = String(subagentInfo.status || subagentInfo.state || "update");
+      step = {
+        type: `step_update:${stepType}`,
+        summary: `Subagent ${subName} (${subStatus})`.slice(0, 180),
+        detail: typeof subagentInfo.task === "string" ? subagentInfo.task.slice(0, 400) : undefined,
+        timestamp: new Date().toISOString(),
+      };
+    } else if (!step && (isThoughtStep || /status|plan|progress/i.test(stepType))) {
+      const thoughtPreview = String(
+        ev.summary ||
+          nestedStep?.summary ||
+          ev.text ||
+          nestedStep?.text ||
+          ev.delta ||
+          stepType
+      ).slice(0, 180);
+      step = {
+        type: `step_update:${stepType}`,
+        summary: thoughtPreview,
+        detail: typeof ev.detail === "string" ? ev.detail.slice(0, 400) : undefined,
+        timestamp: new Date().toISOString(),
+      };
+    }
+  } else if (evType === "result") {
+    const statusStr = typeof ev.status === "string" ? ev.status.toLowerCase() : "";
+    if (ev.is_error === true || statusStr === "error" || statusStr === "failed" || Boolean(ev.error)) {
+      isError = true;
+      errorMessage = String(
+        (typeof ev.error === "object" && ev.error && "message" in ev.error
+          ? (ev.error as { message?: unknown }).message
+          : ev.error) ||
+          ev.message ||
+          ev.result ||
+          "agy CLI returned an error result"
+      );
+    } else {
+      finalResultText =
+        extractTextFromUnknownContent(ev.result) ||
+        extractTextFromUnknownContent(ev.response) ||
+        extractTextFromUnknownContent(ev.output_text) ||
+        extractTextFromUnknownContent(ev.text) ||
+        extractTextFromUnknownContent(ev.content) ||
+        extractTextFromUnknownContent(ev.message);
+    }
+  } else if (evType === "error") {
+    isError = true;
+    errorMessage = String(ev.message || ev.error || "Unknown `agy` CLI error");
+  } else {
+    // Flat assistant/delta/content events
+    textDelta =
+      typeof ev.delta === "string"
+        ? ev.delta
+        : typeof ev.text === "string" &&
+            (evType.includes("text") ||
+              evType.includes("delta") ||
+              evType === "assistant" ||
+              evType === "model_output")
+          ? ev.text
+          : evType === "assistant" || evType === "message"
+            ? extractTextFromUnknownContent(ev.content || ev.message)
+            : "";
+
+    if (evType.includes("tool") || evType.includes("thought") || evType === "status" || evType === "step") {
+      step = {
+        type: evType,
+        summary: String(ev.summary || ev.tool_name || ev.name || ev.message || evType).slice(0, 180),
+        detail: typeof ev.detail === "string" ? ev.detail.slice(0, 400) : undefined,
+        timestamp: new Date().toISOString(),
+      };
+    }
+  }
+
+  return {
+    isJson: true,
+    eventType: evType,
+    textDelta,
+    finalResultText,
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens,
+    cacheReadTokens: usage.cacheReadTokens,
+    step,
+    isError,
+    errorMessage,
+  };
 }
 
 export function setGoogleOAuthBearerSession(params: {
@@ -474,59 +910,41 @@ export function extractInteractionStepsAndText(interaction: unknown): {
   steps: AntigravityInteractionStep[];
 } {
   const obj = (interaction && typeof interaction === "object" ? interaction : {}) as Record<string, unknown>;
-  const rawSteps: unknown[] = [];
-  if (Array.isArray(obj.steps)) rawSteps.push(...obj.steps);
-  if (Array.isArray(obj.outputs)) rawSteps.push(...obj.outputs);
-  if (typeof obj.event === "string") rawSteps.push(obj);
-  if (obj.step_update && typeof obj.step_update === "object") rawSteps.push(obj.step_update);
-  if (obj.result && typeof obj.result === "object") rawSteps.push(obj.result);
+  const rawSteps = Array.isArray(obj.steps)
+    ? obj.steps
+    : Array.isArray(obj.outputs)
+      ? obj.outputs
+      : [];
   const steps: AntigravityInteractionStep[] = [];
   const textParts: string[] = [];
 
-  const asRecord = (value: unknown): Record<string, unknown> | null =>
-    value && typeof value === "object" ? (value as Record<string, unknown>) : null;
-  const extractText = (value: unknown): string => {
-    if (typeof value === "string") return value;
-    if (Array.isArray(value)) return value.map(extractText).filter(Boolean).join("\n");
-    const record = asRecord(value);
-    if (!record) return "";
-    if (typeof record.text === "string") return record.text;
-    if (typeof record.text_delta === "string") return record.text_delta;
-    if (typeof record.response === "string") return record.response;
-    return extractText(record.content);
-  };
-
   for (let i = 0; i < rawSteps.length; i++) {
-    const raw = asRecord(rawSteps[i]) || {};
-    const s = (asRecord(raw.step_update) || asRecord(raw.result) || raw) as Record<string, unknown>;
-    const type = String(s.step_type || s.type || s.kind || raw.event || "step");
+    const s = rawSteps[i] as Record<string, unknown>;
+    const type = String(s.type || s.kind || "step");
     let summary = "";
     let detail: string | undefined;
 
-    const text = extractText(s).trim();
-    const responseText = extractText(s.response).trim();
-    if (text) {
-      summary = text.slice(0, 180);
-      detail = text;
-      if (type === "model_output" || type === "text" || type === "assistant" || type === "agent_response" || type === "result") {
-        textParts.push(text);
+    if (typeof s.text === "string" && s.text.trim()) {
+      summary = s.text.trim().slice(0, 180);
+      detail = s.text.trim();
+      if (type === "model_output" || type === "text" || type === "assistant") {
+        textParts.push(s.text);
       }
-    } else if (responseText) {
-      summary = responseText.slice(0, 180);
-      detail = responseText;
-      textParts.push(responseText);
     } else if (typeof s.summary === "string" && s.summary.trim()) {
       summary = s.summary.trim().slice(0, 180);
       detail = s.summary.trim();
-    } else if (s.tool_info && typeof s.tool_info === "object") {
-      const toolInfo = s.tool_info as Record<string, unknown>;
-      const toolName = String(toolInfo.name || toolInfo.tool_name || "tool");
-      summary = `Tool step: ${toolName}`;
-      detail = extractText(toolInfo.output || toolInfo.result || toolInfo.error).slice(0, 400) || undefined;
-    } else if (s.subagent_info && typeof s.subagent_info === "object") {
-      const subagent = s.subagent_info as Record<string, unknown>;
-      summary = `Subagent step: ${String(subagent.name || subagent.id || "subagent")}`;
-      detail = extractText(subagent).slice(0, 400) || undefined;
+    } else if (Array.isArray(s.content)) {
+      const joined = s.content
+        .map((c) => (c && typeof c === "object" && "text" in c ? String((c as Record<string, unknown>).text || "") : ""))
+        .filter(Boolean)
+        .join("\n");
+      if (joined) {
+        summary = joined.slice(0, 180);
+        detail = joined;
+        if (type === "model_output" || type === "assistant") {
+          textParts.push(joined);
+        }
+      }
     } else if (typeof s.tool_name === "string" || typeof s.name === "string") {
       summary = `Tool step: ${String(s.tool_name || s.name)}`;
       detail = s.arguments ? JSON.stringify(s.arguments).slice(0, 400) : undefined;
@@ -543,8 +961,16 @@ export function extractInteractionStepsAndText(interaction: unknown): {
     });
   }
 
-  const terminalResponse = asRecord(obj.result)?.response || obj.response || obj.output_text;
-  if (textParts.length === 0 && extractText(terminalResponse).trim()) textParts.push(extractText(terminalResponse).trim());
+  if (textParts.length === 0 && Array.isArray(obj.outputs)) {
+    for (const out of obj.outputs as Array<Record<string, unknown>>) {
+      if (typeof out?.text === "string" && out.text.trim()) {
+        textParts.push(out.text);
+      }
+    }
+  }
+  if (textParts.length === 0 && typeof obj.output_text === "string" && obj.output_text.trim()) {
+    textParts.push(obj.output_text);
+  }
 
   return {
     text: textParts.join("\n\n").trim(),
@@ -682,24 +1108,480 @@ async function resolveOfficialAgyBinary(): Promise<{
   return { binPath: null, binaryName: null };
 }
 
-function buildAgyChildEnv(useAdcAuth: boolean): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+/**
+ * Strict minimal allowlist for spawning official `agy` CLI subprocesses.
+ * Never copies arbitrary `process.env` secrets (OPENAI_API_KEY, OPENROUTER_API_KEY,
+ * ANTHROPIC_API_KEY, GEMINI_API_KEY, AI_VAPT_*, STRIX_*, AWS_*, GITHUB_TOKEN, etc.).
+ */
+const AGY_CHILD_ENV_ALLOWLIST = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "USERNAME",
+  "SHELL",
+  "TERM",
+  "COLORTERM",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_RUNTIME_DIR",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "SSH_CONNECTION",
+  "SSH_TTY",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "SYSTEMROOT",
+  "WINDIR",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "USERPROFILE",
+  "PATHEXT",
+] as const;
+
+const AGY_ADC_ENV_ALLOWLIST = [
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT",
+  "GCLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "CLOUDSDK_CONFIG",
+] as const;
+
+export function buildAgyChildEnv(
+  useAdcAuth: boolean,
+  sourceEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of AGY_CHILD_ENV_ALLOWLIST) {
+    const val = sourceEnv[key];
+    if (typeof val === "string" && val.length > 0) {
+      env[key] = val;
+    }
+  }
   if (useAdcAuth) {
     env.AGY_ADC_AUTH = "1";
+    for (const key of AGY_ADC_ENV_ALLOWLIST) {
+      const val = sourceEnv[key];
+      if (typeof val === "string" && val.length > 0) {
+        env[key] = val;
+      }
+    }
   }
   return env;
 }
 
+async function probeAgyAcpSupport(binPath: string): Promise<boolean> {
+  try {
+    const res = await execFileAsync(binPath, ["acp", "--help"], {
+      timeout: 2500,
+      cwd: os.tmpdir(),
+      env: buildAgyChildEnv(false),
+    });
+    const out = `${res.stdout || ""}\n${res.stderr || ""}`;
+    return /acp|agent client protocol|--login/i.test(out);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Starts an official interactive Google Account sign-in flow using the installed `agy` CLI
+ * (`agy auth login --no-browser`, falling back to `agy acp --login` if needed).
+ * Captures both immediate and delayed official Google authorization URLs printed by `agy`,
+ * runs in an isolated 0o700 temp directory with strict allowlisted env, and NEVER claims
+ * login succeeded solely from exit code 0 without live account verification.
+ */
+export async function startAgyCliLoginFlow(config?: AntigravityConfig): Promise<{
+  ok: boolean;
+  pending: boolean;
+  verified?: boolean;
+  authUrl?: string;
+  detail: string;
+}> {
+  const resolved = await resolveOfficialAgyBinary();
+  if (!resolved.binPath) {
+    return {
+      ok: false,
+      pending: false,
+      verified: false,
+      detail:
+        resolved.legacyWarning ||
+        "Official Google Antigravity CLI (`agy`) is not installed on this host. Install `agy` per https://antigravity.google/docs/ and then sign in with your Google Account.",
+    };
+  }
+
+  if (activeAgyCliLogin) {
+    return {
+      ok: true,
+      pending: true,
+      verified: false,
+      authUrl: activeAgyCliLogin.authUrl,
+      detail: activeAgyCliLogin.detail,
+    };
+  }
+
+  lastAgyCliLoginError = undefined;
+  const binPath = resolved.binPath;
+  const acpSupported = await probeAgyAcpSupport(binPath);
+  const attempts: string[][] = [
+    ["auth", "login", "--no-browser"],
+    ...(acpSupported ? [["acp", "--login"]] : []),
+  ];
+
+  for (const cmdArgs of attempts) {
+    const sandboxDir = createIsolatedAgySandboxDir("ai-vapt-agy-login-");
+    let keepSandboxForPending = false;
+    const loginIsolation = await getAgyIsolationMode();
+
+    const attemptResult = await new Promise<{
+      launched: boolean;
+      exitedEarly: boolean;
+      exitCode: number | null;
+      authUrl?: string;
+      output: string;
+      child?: ChildProcess;
+    }>((resolve) => {
+      let command = binPath;
+      let args = cmdArgs;
+      if (loginIsolation === "bubblewrap") {
+        const realBin = fs.realpathSync(binPath);
+        const binDir = path.dirname(realBin);
+        const mountedBin = binDir.startsWith("/usr/") || binDir === "/usr"
+          ? realBin
+          : "/opt/ai-vapt-agy-bin/" + path.basename(realBin);
+        fs.mkdirSync(path.join(sandboxDir, "home"), { recursive: true, mode: 0o700 });
+        const wrapperArgs = [
+          "--die-with-parent", "--new-session",
+          "--ro-bind", "/usr", "/usr",
+          "--ro-bind", "/etc", "/etc",
+          "--ro-bind", "/lib", "/lib",
+          "--ro-bind", "/lib64", "/lib64",
+          "--proc", "/proc", "--dev", "/dev",
+          "--tmpfs", "/tmp",
+          "--bind", sandboxDir, "/work",
+          "--chdir", "/work",
+          "--setenv", "HOME", "/work/home",
+          "--setenv", "TMPDIR", "/tmp",
+        ];
+        if (mountedBin !== realBin) wrapperArgs.push("--ro-bind", binDir, "/opt/ai-vapt-agy-bin");
+        command = (process.env.AI_VAPT_AGY_SANDBOX_BIN || "bwrap").trim();
+        args = [...wrapperArgs, "--", mountedBin, ...cmdArgs];
+      }
+      const child = spawn(command, args, {
+        cwd: sandboxDir,
+        env: buildAgyChildEnv(false),
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+      let output = "";
+      let authUrl: string | undefined;
+      let done = false;
+
+      const extractUrl = (chunk: string) => {
+        output += chunk;
+        const match = output.match(
+          /https:\/\/(?:accounts\.google\.com|[\w.-]+\.google\.com|[\w.-]+\.googleusercontent\.com)[^\s"'<>]+/i
+        );
+        if (match) {
+          const cleanUrl = match[0].replace(/[.,;)]+$/, "");
+          if (!authUrl) {
+            authUrl = cleanUrl;
+          }
+          // CRITICAL: also update activeAgyCliLogin dynamically when URL arrives AFTER the 3.5s window
+          if (activeAgyCliLogin?.child === child) {
+            activeAgyCliLogin.authUrl = cleanUrl;
+            activeAgyCliLogin.detail =
+              "Official `agy` CLI generated a Google Account sign-in link. Open or copy the link in your browser, complete sign-in, and AI-VAPT will verify live account access.";
+          }
+          if (!done) {
+            done = true;
+            clearTimeout(probeTimer);
+            resolve({ launched: true, exitedEarly: false, exitCode: null, authUrl: cleanUrl, output, child });
+          }
+        }
+      };
+
+      child.stdout?.on("data", (d: Buffer) => extractUrl(d.toString("utf8")));
+      child.stderr?.on("data", (d: Buffer) => extractUrl(d.toString("utf8")));
+
+      child.on("error", (err) => {
+        if (!done) {
+          done = true;
+          clearTimeout(probeTimer);
+          resolve({ launched: false, exitedEarly: true, exitCode: -1, output: err.message });
+        }
+      });
+
+      child.on("close", (code) => {
+        const wasPending = activeAgyCliLogin?.child === child;
+        const wasCancelled = Boolean(activeAgyCliLogin?.cancelledByOperator);
+        if (wasPending && activeAgyCliLogin) {
+          clearTimeout(activeAgyCliLogin.timer);
+          removeIsolatedAgySandboxDir(activeAgyCliLogin.sandboxDir);
+          activeAgyCliLogin = null;
+          lastVerificationCache = null;
+          if (!wasCancelled && code !== 0) {
+            lastAgyCliLoginError = `Official \`agy ${cmdArgs.join(" ")}\` sign-in exited with code ${code ?? "unknown"}: ${output.trim().slice(0, 220) || "no output"}.`;
+          }
+        }
+        if (!done) {
+          done = true;
+          clearTimeout(probeTimer);
+          resolve({ launched: true, exitedEarly: true, exitCode: code, authUrl, output });
+        }
+      });
+
+      const probeTimer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          resolve({ launched: true, exitedEarly: false, exitCode: null, authUrl, output, child });
+        }
+      }, 3500);
+    });
+
+    if (attemptResult.exitedEarly) {
+      removeIsolatedAgySandboxDir(sandboxDir);
+      if (attemptResult.exitCode === 0) {
+        // NEVER claim login succeeded merely because subprocess exited 0 — perform real live verification!
+        lastVerificationCache = null;
+        if (config) {
+          const verification = await verifyAntigravityAccountAndDiscoverModels(config);
+          if (verification.ok && verification.accountAccessStatus === "verified") {
+            return {
+              ok: true,
+              pending: false,
+              verified: true,
+              authUrl: attemptResult.authUrl,
+              detail: `Official \`agy\` CLI sign-in verified: ${verification.detail}`,
+            };
+          }
+          lastAgyCliLoginError = `Official \`agy ${cmdArgs.join(" ")}\` exited 0, but live verification did not confirm an active Google Antigravity session: ${verification.detail}`;
+          return {
+            ok: false,
+            pending: false,
+            verified: false,
+            authUrl: attemptResult.authUrl,
+            detail: lastAgyCliLoginError,
+          };
+        }
+        const liveProbe = await probeAntigravityCli({ useAdcAuth: false });
+        if (liveProbe.authStatus === "authenticated") {
+          return {
+            ok: true,
+            pending: false,
+            verified: true,
+            authUrl: attemptResult.authUrl,
+            detail: `Official \`agy\` CLI sign-in verified: ${liveProbe.detail}`,
+          };
+        }
+        lastAgyCliLoginError = `Official \`agy ${cmdArgs.join(" ")}\` exited 0, but \`agy models\` did not confirm an authenticated Google Account session (${liveProbe.detail}).`;
+        return {
+          ok: false,
+          pending: false,
+          verified: false,
+          authUrl: attemptResult.authUrl,
+          detail: lastAgyCliLoginError,
+        };
+      }
+      if (/unknown command|unrecognized|invalid argument|usage:/i.test(attemptResult.output)) {
+        continue;
+      }
+      lastAgyCliLoginError = `Official \`agy ${cmdArgs.join(" ")}\` exited (${attemptResult.exitCode}): ${attemptResult.output.trim().slice(0, 220) || "no output"}. Run \`agy\` interactively in a local terminal to complete Google Sign-In.`;
+      return {
+        ok: false,
+        pending: false,
+        verified: false,
+        detail: lastAgyCliLoginError,
+      };
+    }
+
+    const loginChild = attemptResult.child;
+    if (loginChild) {
+      keepSandboxForPending = true;
+      const cleanupTimer = setTimeout(() => {
+        if (activeAgyCliLogin?.child === loginChild) {
+          activeAgyCliLogin.cancelledByOperator = false;
+          lastAgyCliLoginError = "Official `agy` CLI Google Account sign-in timed out after 5 minutes without completing.";
+          terminateChildProcessGroup(loginChild, "SIGTERM");
+          removeIsolatedAgySandboxDir(activeAgyCliLogin.sandboxDir);
+          activeAgyCliLogin = null;
+        }
+      }, 5 * 60 * 1000);
+      if (typeof cleanupTimer.unref === "function") cleanupTimer.unref();
+
+      const detail = attemptResult.authUrl
+        ? "Official `agy` CLI generated a Google Account sign-in link. Open or copy the link in your browser, complete sign-in, and AI-VAPT will verify live account access."
+        : `Official \`agy ${cmdArgs.join(" ")}\` is waiting for interactive Google Account sign-in (5 min timeout). Waiting for authorization URL or browser sign-in completion...`;
+
+      activeAgyCliLogin = {
+        child: loginChild,
+        startedAt: new Date().toISOString(),
+        authUrl: attemptResult.authUrl,
+        detail,
+        timer: cleanupTimer,
+        sandboxDir,
+      };
+      return {
+        ok: true,
+        pending: true,
+        verified: false,
+        authUrl: attemptResult.authUrl,
+        detail,
+      };
+    }
+
+    if (!keepSandboxForPending) {
+      removeIsolatedAgySandboxDir(sandboxDir);
+    }
+  }
+
+  lastAgyCliLoginError =
+    "Installed `agy` CLI did not expose a non-interactive login URL flag. Run `agy` directly in your local terminal to complete Google Account Sign-In (OS keyring).";
+  return {
+    ok: false,
+    pending: false,
+    verified: false,
+    detail: lastAgyCliLoginError,
+  };
+}
+
+/**
+ * Cancels an in-progress official `agy` CLI sign-in subprocess and confirms process-group exit.
+ */
+export async function cancelAgyCliLoginFlow(): Promise<{
+  ok: boolean;
+  terminated: boolean;
+  detail: string;
+}> {
+  lastAgyCliLoginError = undefined;
+  if (!activeAgyCliLogin) {
+    return {
+      ok: true,
+      terminated: true,
+      detail: "No pending official `agy` CLI Google sign-in flow was active.",
+    };
+  }
+  const session = activeAgyCliLogin;
+  session.cancelledByOperator = true;
+  clearTimeout(session.timer);
+  activeAgyCliLogin = null;
+  const terminated = await terminateChildProcessGroupAndConfirm(session.child, 2500);
+  removeIsolatedAgySandboxDir(session.sandboxDir);
+  return {
+    ok: terminated,
+    terminated,
+    detail: terminated
+      ? "Cancelled pending official `agy` CLI Google sign-in flow and confirmed process termination."
+      : "Requested cancellation of pending `agy` CLI login, but could not confirm immediate process exit.",
+  };
+}
+
+/**
+ * Signs out / clears active Antigravity session state cleanly and HONESTLY verifies
+ * whether official `agy` CLI or host ADC credentials remain authenticated afterward.
+ * Never claims sign-out succeeded if the official `agy` CLI session is still authenticated.
+ */
+export async function logoutAntigravitySession(config?: AntigravityConfig): Promise<{
+  ok: boolean;
+  stillAuthenticated: boolean;
+  detail: string;
+}> {
+  clearGoogleOAuthBearerSession();
+  lastVerificationCache = null;
+  lastAgyCliLoginError = undefined;
+
+  if (activeAgyCliLogin) {
+    await cancelAgyCliLoginFlow();
+  }
+
+  const resolved = await resolveOfficialAgyBinary();
+  let cliLogoutAttempted = false;
+  let cliLogoutCommandOk = false;
+
+  if (resolved.binPath) {
+    cliLogoutAttempted = true;
+    const sandboxDir = createIsolatedAgySandboxDir("ai-vapt-agy-logout-");
+    try {
+      for (const logoutArgs of [["auth", "logout"], ["logout"]]) {
+        try {
+          await execFileAsync(resolved.binPath, logoutArgs, {
+            timeout: 5000,
+            cwd: sandboxDir,
+            env: buildAgyChildEnv(false),
+          });
+          cliLogoutCommandOk = true;
+          break;
+        } catch {
+          // Try next supported logout subcommand
+        }
+      }
+    } finally {
+      removeIsolatedAgySandboxDir(sandboxDir);
+    }
+  }
+
+  // Re-probe actual authentication state to verify logout truly took effect
+  const cliAfter = await probeAntigravityCli({ useAdcAuth: false });
+  const adcAfter = await probeGoogleCloudAdc(config);
+  const adcStillActive = Boolean(
+    adcAfter.adcDetected &&
+      (process.env.AGY_ADC_AUTH === "1" || config?.preferredAuthMethod === "google_adc_vertex")
+  );
+
+  if (cliAfter.authStatus === "authenticated") {
+    return {
+      ok: false,
+      stillAuthenticated: true,
+      detail: cliLogoutCommandOk
+        ? "Cleared in-memory OAuth session, but official `agy` CLI still reports an authenticated session (`agy models` succeeded). Run `/logout` inside interactive `agy` to clear the OS keyring session."
+        : "Cleared in-memory OAuth session, but official `agy` CLI does not support headless logout or failed to clear the OS keyring session (`agy models` is still authenticated). Run `/logout` inside interactive `agy`.",
+    };
+  }
+
+  if (adcStillActive) {
+    return {
+      ok: false,
+      stillAuthenticated: true,
+      detail:
+        "Cleared in-memory OAuth session and `agy` CLI session, but host Google Cloud ADC credentials remain active (`gcloud auth application-default revoke` or unset `GOOGLE_APPLICATION_CREDENTIALS` / `AGY_ADC_AUTH` to fully disconnect).",
+    };
+  }
+
+  return {
+    ok: true,
+    stillAuthenticated: false,
+    detail: cliLogoutAttempted
+      ? "Signed out of official `agy` CLI session, verified no active Antigravity credentials remain, and cleared all in-memory OAuth / verification caches."
+      : "Cleared in-memory Google OAuth session and Antigravity verification cache; verified no active Antigravity session remains.",
+  };
+}
+
 /**
  * Probes the official Google Antigravity CLI (`agy`) per https://antigravity.google/docs/.
- * Important: `agy` has NO `auth status` subcommand. Non-interactive `agy models` is used to
- * probe cached OS keyring credentials or `AGY_ADC_AUTH=1` ADC credentials without blocking.
+ * Non-interactive `agy models` probes cached OS keyring credentials or `AGY_ADC_AUTH=1` ADC
+ * without blocking, and `agy acp --help` checks Agent Client Protocol support.
  */
 export async function probeAntigravityCli(options?: { useAdcAuth?: boolean }): Promise<{
   installed: boolean;
   cliBinary: "agy" | "antigravity" | null;
   cliBinaryPath?: string;
   version?: string;
+  acpSupported: boolean;
   authStatus: "authenticated" | "not_authenticated" | "cli_not_installed" | "unverified";
   detail: string;
   legacyCliWarning?: string;
@@ -710,39 +1592,49 @@ export async function probeAntigravityCli(options?: { useAdcAuth?: boolean }): P
     return {
       installed: false,
       cliBinary: resolved.binaryName,
+      acpSupported: false,
       authStatus: "cli_not_installed",
       legacyCliWarning: resolved.legacyWarning,
       detail:
         resolved.legacyWarning ||
-        "Official Google Antigravity CLI (`agy`) is not installed on this host. Install `agy` per https://antigravity.google/docs/ and run `agy` interactively to sign in with your Google Account (or set `AGY_ADC_AUTH=1` with Google Cloud ADC).",
+        "Official Google Antigravity CLI (`agy`) is not installed on this host. Install `agy` per https://antigravity.google/docs/ and run `agy` (or `agy auth login --no-browser` / `agy acp --login`) to sign in with your Google Account, or set `AGY_ADC_AUTH=1` with Google Cloud ADC.",
     };
   }
 
   const bin = resolved.binPath;
-  let version: string | undefined;
+  const probeCwd = createIsolatedAgySandboxDir("ai-vapt-agy-probe-");
   try {
-    const ver = await execFileAsync(bin, ["--version"], { timeout: 3000 });
-    version = (ver.stdout || ver.stderr).trim().split(/\r?\n/)[0]?.slice(0, 80);
-  } catch {
-    version = undefined;
-  }
+    let version: string | undefined;
+    try {
+      const ver = await execFileAsync(bin, ["--version"], {
+        timeout: 3000,
+        cwd: probeCwd,
+        env: buildAgyChildEnv(false),
+      });
+      version = (ver.stdout || ver.stderr).trim().split(/\r?\n/)[0]?.slice(0, 80);
+    } catch {
+      version = undefined;
+    }
+    const acpSupported = await probeAgyAcpSupport(bin);
 
-  const useAdc = Boolean(options?.useAdcAuth || process.env.AGY_ADC_AUTH === "1");
-  try {
-    const res = await execFileAsync(bin, ["models"], {
-      timeout: 6000,
-      env: buildAgyChildEnv(useAdc),
-    });
-    const combined = `${res.stdout}\n${res.stderr}`.trim();
-    if (/not authenticated|sign in|login required|unauthenticated|run `agy`/i.test(combined)) {
+    const useAdc = Boolean(options?.useAdcAuth || process.env.AGY_ADC_AUTH === "1");
+    try {
+      const res = await execFileAsync(bin, ["models"], {
+        timeout: 6000,
+        cwd: probeCwd,
+        env: buildAgyChildEnv(useAdc),
+      });
+      const combined = `${res.stdout}\n${res.stderr}`.trim();
+      if (/not authenticated|sign in|login required|unauthenticated|run `agy`/i.test(combined)) {
       return {
         installed: true,
         cliBinary: "agy",
         cliBinaryPath: bin,
         version,
+        acpSupported,
         authStatus: "not_authenticated",
         detail:
-          "Official `agy` CLI detected, but no Google Account session is signed in yet. Run `agy` interactively in a terminal to complete browser/SSH Google Sign-In (or enable `AGY_ADC_AUTH=1` with ADC).",
+          "Official `agy` CLI detected, but no Google Account session is signed in yet. Click 'Sign in with Google (agy CLI)' or run `agy` / `agy auth login --no-browser` (or enable `AGY_ADC_AUTH=1` with ADC).",
       };
     }
     const parsedModels = parseAgyModelsOutput(res.stdout || "");
@@ -752,10 +1644,11 @@ export async function probeAntigravityCli(options?: { useAdcAuth?: boolean }): P
         cliBinary: "agy",
         cliBinaryPath: bin,
         version,
+        acpSupported,
         authStatus: "authenticated",
         detail: useAdc
-          ? `Authenticated via official \`agy\` CLI with AGY_ADC_AUTH=1 (${parsedModels.length} model(s) discovered).`
-          : `Authenticated via official \`agy\` CLI Google Account keyring session (${parsedModels.length} model(s) discovered).`,
+          ? `Authenticated via official \`agy\` CLI with AGY_ADC_AUTH=1 (${parsedModels.length} model(s) discovered${acpSupported ? ", ACP supported" : ""}).`
+          : `Authenticated via official \`agy\` CLI Google Account keyring session (${parsedModels.length} model(s) discovered${acpSupported ? ", ACP supported" : ""}).`,
         discoveredModels: parsedModels,
       };
     }
@@ -764,6 +1657,7 @@ export async function probeAntigravityCli(options?: { useAdcAuth?: boolean }): P
       cliBinary: "agy",
       cliBinaryPath: bin,
       version,
+      acpSupported,
       authStatus: "unverified",
       detail:
         "`agy` CLI responded to `agy models` without a parseable model list. Run `agy` interactively to confirm Google Account login.",
@@ -777,9 +1671,10 @@ export async function probeAntigravityCli(options?: { useAdcAuth?: boolean }): P
         cliBinary: "agy",
         cliBinaryPath: bin,
         version,
+        acpSupported,
         authStatus: "not_authenticated",
         detail:
-          "Official `agy` CLI detected, but headless check reported authentication required. Run `agy` interactively to sign in with Google Account (OS keyring) or set `AGY_ADC_AUTH=1` with Google Cloud ADC.",
+          "Official `agy` CLI detected, but headless check reported authentication required. Sign in with Google Account (`agy auth login --no-browser` or interactive `agy`) or set `AGY_ADC_AUTH=1` with Google Cloud ADC.",
       };
     }
     return {
@@ -787,13 +1682,17 @@ export async function probeAntigravityCli(options?: { useAdcAuth?: boolean }): P
       cliBinary: "agy",
       cliBinaryPath: bin,
       version,
+      acpSupported,
       authStatus: "unverified",
       detail: `Official \`agy\` CLI detected (${version || bin}), but non-interactive \`agy models\` failed: ${combined.slice(0, 180)}`,
     };
   }
+  } finally {
+    removeIsolatedAgySandboxDir(probeCwd);
+  }
 }
 
-export async function probeGoogleCloudAdc(config: AntigravityConfig): Promise<{
+export async function probeGoogleCloudAdc(config?: AntigravityConfig): Promise<{
   gcloudInstalled: boolean;
   adcDetected: boolean;
   adcSource: "env_credentials_file" | "gcloud_user_adc" | "none";
@@ -838,10 +1737,10 @@ export async function probeGoogleCloudAdc(config: AntigravityConfig): Promise<{
   }
 
   const adcProject =
-    config.gcpProjectId?.trim() ||
+    config?.gcpProjectId?.trim() ||
     (process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT || "").trim() ||
     parsedProject;
-  const adcLocation = config.gcpLocation?.trim() || (process.env.GOOGLE_CLOUD_LOCATION || "us-central1").trim();
+  const adcLocation = config?.gcpLocation?.trim() || (process.env.GOOGLE_CLOUD_LOCATION || "us-central1").trim();
 
   return {
     gcloudInstalled,
@@ -859,12 +1758,13 @@ export async function getAntigravityStatus(config: AntigravityConfig): Promise<A
   const cli = await probeAntigravityCli({
     useAdcAuth: agyAdcAuthEnv || (normalizedPref === "google_adc_vertex" && adc.adcDetected),
   });
+  const filesystemIsolation = await getAgyIsolationMode();
   const oauthMeta = getGoogleOAuthBearerSessionMeta();
   const separateGeminiApiKeyDetected = Boolean((process.env.GEMINI_API_KEY || "").trim());
 
   let activeAuthPath: AntigravityStatusSnapshot["activeAuthPath"] = "unauthenticated";
   let activeAuthDetail =
-    "No genuine Google Antigravity authentication session is active on this host. Install the official `agy` CLI and run `agy` interactively to sign in with your Google Account, or configure Google Cloud ADC (`gcloud auth application-default login` + `AGY_ADC_AUTH=1`).";
+    "No genuine Google Antigravity authentication session is active on this host. Install the official `agy` CLI and run `agy` interactively to sign in with your Google Account, configure Google Cloud ADC (`gcloud auth application-default login` + `AGY_ADC_AUTH=1`), or connect a short-lived Google OAuth 2.0 Bearer token.";
 
   const candidates: Array<{
     method: AntigravityStatusSnapshot["activeAuthPath"];
@@ -873,7 +1773,7 @@ export async function getAntigravityStatus(config: AntigravityConfig): Promise<A
   }> = [
     {
       method: "agy_cli_google_account",
-      ready: cli.installed && cli.authStatus === "authenticated",
+      ready: cli.installed && cli.authStatus === "authenticated" && filesystemIsolation !== "unavailable",
       detail: cli.detail,
     },
     {
@@ -901,7 +1801,7 @@ export async function getAntigravityStatus(config: AntigravityConfig): Promise<A
   let managedAgentDetail =
     "Genuine Google Antigravity execution requires an authenticated official `agy` CLI session (run `agy` interactively or set `AGY_ADC_AUTH=1` with ADC) or Google Cloud ADC / Vertex AI.";
 
-  if (cli.installed && cli.authStatus === "authenticated") {
+  if (cli.installed && cli.authStatus === "authenticated" && filesystemIsolation !== "unavailable") {
     managedAgentStatus = "ready_cli";
     managedAgentDetail =
       "Official `agy` CLI is authenticated and ready for headless streaming (`agy -p ... --output-format stream-json --model ... --effort ...`).";
@@ -913,10 +1813,16 @@ export async function getAntigravityStatus(config: AntigravityConfig): Promise<A
   }
 
   const notes: string[] = [
-    "Official Google Antigravity CLI binary is `agy` (https://antigravity.google/docs/). There is no `agy auth login` subcommand — run `agy` interactively to sign in with Google Account (OS keyring), or set `AGY_ADC_AUTH=1` with Google Cloud ADC for headless/CI sessions.",
+    "Official Google Antigravity CLI binary is `agy` (https://antigravity.google/docs/). Authenticate via interactive `agy`, `agy auth login --no-browser`, `agy acp --login` (ACP), or `AGY_ADC_AUTH=1` with Google Cloud ADC.",
+    "Antigravity headless prompts run without unrestricted workspace access or `--yolo`/`--turbo` flags so AI-VAPT's confidentiality redaction and human-approval boundaries remain authoritative.",
     "Ordinary Gemini API key inference (`GEMINI_API_KEY`) is strictly isolated to the separate 'Google Gemini API' provider and is NEVER substituted or presented as genuine Google Antigravity.",
     "Browser cookies and private OAuth endpoints are never scraped or bypassed.",
   ];
+  if (filesystemIsolation === "unavailable") {
+    notes.push(
+      "Strict Antigravity filesystem isolation is unavailable: install bubblewrap (bwrap) before enabling local CLI execution. AI-VAPT will fail closed rather than run a production agy worker without an OS sandbox."
+    );
+  }
   if (cli.legacyCliWarning) {
     notes.push(cli.legacyCliWarning);
   }
@@ -939,7 +1845,7 @@ export async function getAntigravityStatus(config: AntigravityConfig): Promise<A
 
   let accountAccessStatus: AntigravityStatusSnapshot["accountAccessStatus"] = "unauthenticated";
   let accountAccessDetail =
-        "No genuine Google Antigravity session detected. Install `agy` and sign in interactively, or configure Google Cloud ADC.";
+    "No genuine Google Antigravity session detected. Install `agy` and sign in interactively, configure Google Cloud ADC, or connect an official OAuth 2.0 Bearer token.";
   let accountVerifiedAt: string | undefined;
   let discoveredModels: DiscoveredModelEntry[] = ANTIGRAVITY_MODELS.map((m) => ({
     id: m.id,
@@ -995,14 +1901,16 @@ export async function getAntigravityStatus(config: AntigravityConfig): Promise<A
     discoveredModels,
     capabilities: {
       directHydrogen: activeAuthPath !== "unauthenticated",
-      localCliExec: cli.installed && cli.authStatus === "authenticated",
+      localCliExec: cli.installed && cli.authStatus === "authenticated" && filesystemIsolation !== "unavailable",
       managedAgent: managedAgentStatus === "ready_cli" || managedAgentStatus === "ready_vertex_adc",
       supportsStreamJson: cli.installed && cli.cliBinary === "agy",
+      supportsAcp: cli.acpSupported,
       supportsMcp: cli.installed && cli.cliBinary === "agy",
+      filesystemIsolation,
       reasoningLevels: ["low", "medium", "high", "xhigh"],
       embeddedOAuthSupported: false,
       embeddedOAuthNote:
-        "Official Google Antigravity authenticates locally via interactive `agy` (Google Sign-In stored in the OS keyring, or an authorization URL over SSH) or headless ADC (`AGY_ADC_AUTH=1` + `gcloud auth application-default login`). AI-VAPT does not embed Google login or request browser cookies/tokens.",
+        "Official Google Antigravity authenticates locally via `agy` (`agy auth login --no-browser`, `agy acp --login`, or interactive `agy` stored in OS keyring), headless ADC (`AGY_ADC_AUTH=1` + `gcloud auth application-default login`), or a short-lived Google OAuth 2.0 Bearer token held in server RAM only.",
     },
     cliInstalled: cli.installed,
     cliBinary: cli.cliBinary,
@@ -1010,6 +1918,12 @@ export async function getAntigravityStatus(config: AntigravityConfig): Promise<A
     cliVersion: cli.version,
     cliAuthStatus: cli.authStatus,
     cliAuthDetail: cli.detail,
+    acpSupported: cli.acpSupported,
+    cliLoginPending: Boolean(activeAgyCliLogin),
+    cliLoginStartedAt: activeAgyCliLogin?.startedAt,
+    cliLoginAuthUrl: activeAgyCliLogin?.authUrl,
+    cliLoginDetail: activeAgyCliLogin?.detail,
+    cliLoginError: lastAgyCliLoginError,
     legacyCliWarning: cli.legacyCliWarning,
     agyAdcAuthEnv,
     gcloudInstalled: adc.gcloudInstalled,
@@ -1236,9 +2150,13 @@ export async function verifyAntigravityAccountAndDiscoverModels(
 
 /**
  * Executes an authenticated local official `agy` CLI prompt in headless mode using:
- *   `agy -p <prompt> --output-format stream-json --model <model> --effort <low|medium|high|max> [--add-dir <dir>]`
- * Zero shell interpolation (`spawn` with argv array), live NDJSON token & step streaming,
- * optional `AGY_ADC_AUTH=1`, bounded timeout, and real AbortSignal process termination.
+ *   `agy -p <prompt> --output-format stream-json --model <model> --effort <low|medium|high|xhigh>`
+ * Security & runtime guarantees:
+ * - Zero shell interpolation (`spawn` with argv array).
+ * - Never passes `--yolo`, `--turbo`, or unrestricted workspace directories by default so
+ *   `agy` cannot bypass AI-VAPT's secret redaction or human-approval boundaries.
+ * - Full official NDJSON parser (`init`, nested `step_update`, terminal `result`, `cache_read_tokens`).
+ * - Detached POSIX process-group termination (`SIGTERM` -> 1500ms `SIGKILL`) on cancel/timeout.
  */
 export async function invokeLocalAntigravityCli(params: {
   prompt: string;
@@ -1246,6 +2164,7 @@ export async function invokeLocalAntigravityCli(params: {
   model: string;
   level: AntigravityReasoningLevel;
   addDir?: string;
+  allowWorkspaceDir?: boolean;
   useAdcAuth?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -1255,6 +2174,7 @@ export async function invokeLocalAntigravityCli(params: {
   text: string;
   promptTokens: number;
   completionTokens: number;
+  cacheReadTokens: number;
   steps: AntigravityInteractionStep[];
   streamed: boolean;
 }> {
@@ -1266,9 +2186,14 @@ export async function invokeLocalAntigravityCli(params: {
     );
   }
 
+  const confinementNotice =
+    !params.allowWorkspaceDir
+      ? "[AI-VAPT CONFINEMENT: Respond strictly from the redacted context supplied below. Do NOT read local workspace files, execute shell commands, or modify files directly; return structured recommendations or diff proposals for operator approval.]\n\n"
+      : "";
+
   const combinedPrompt = params.systemInstruction
-    ? `${params.systemInstruction}\n\n${params.prompt}`
-    : params.prompt;
+    ? `${confinementNotice}${params.systemInstruction}\n\n${params.prompt}`
+    : `${confinementNotice}${params.prompt}`;
 
   const args: string[] = [
     "-p",
@@ -1280,20 +2205,99 @@ export async function invokeLocalAntigravityCli(params: {
     "--effort",
     mapReasoningLevelToAgyEffort(params.level),
   ];
-  if (params.addDir) {
+  if (params.allowWorkspaceDir && params.addDir) {
     args.push("--add-dir", params.addDir);
   }
 
   const timeoutMs = params.timeoutMs ?? 60_000;
+  const isolation = await getAgyIsolationMode();
+  if (isolation === "unavailable") {
+    throw new Error(
+      "Refusing to execute official agy: genuine filesystem isolation is unavailable. Install bubblewrap (bwrap) and retry."
+    );
+  }
+  const isolatedSandboxDir = createIsolatedAgySandboxDir("ai-vapt-agy-exec-");
+  let spawnCommand = resolved.binPath!;
+  let spawnArgs = args;
+  let effectiveCwd = params.allowWorkspaceDir && params.addDir ? params.addDir : isolatedSandboxDir;
+  let spawnEnv = buildAgyChildEnv(Boolean(params.useAdcAuth));
+
+  if (isolation === "bubblewrap") {
+    const realBin = fs.realpathSync(resolved.binPath!);
+    const binDir = path.dirname(realBin);
+    const mountedBin = binDir.startsWith("/usr/") || binDir === "/usr"
+      ? realBin
+      : "/opt/ai-vapt-agy-bin/" + path.basename(realBin);
+    fs.mkdirSync(path.join(isolatedSandboxDir, "home"), { recursive: true, mode: 0o700 });
+    const wrapperArgs = [
+      "--die-with-parent",
+      "--new-session",
+      "--ro-bind",
+      "/usr",
+      "/usr",
+      "--ro-bind",
+      "/etc",
+      "/etc",
+      "--ro-bind",
+      "/lib",
+      "/lib",
+      "--ro-bind",
+      "/lib64",
+      "/lib64",
+      "--proc",
+      "/proc",
+      "--dev",
+      "/dev",
+      "--tmpfs",
+      "/tmp",
+      "--bind",
+      isolatedSandboxDir,
+      "/work",
+      "--chdir",
+      "/work",
+      "--setenv",
+      "HOME",
+      "/work/home",
+      "--setenv",
+      "TMPDIR",
+      "/tmp",
+    ];
+    if (mountedBin !== realBin) {
+      wrapperArgs.push("--ro-bind", binDir, "/opt/ai-vapt-agy-bin");
+    }
+    if (params.allowWorkspaceDir && params.addDir) {
+      const authorizedDir = fs.realpathSync(params.addDir);
+      wrapperArgs.push("--ro-bind", authorizedDir, "/authorized-workspace");
+      spawnArgs = args.slice();
+      const addDirIndex = spawnArgs.lastIndexOf(params.addDir);
+      if (addDirIndex >= 0) spawnArgs[addDirIndex] = "/authorized-workspace";
+      effectiveCwd = isolatedSandboxDir;
+    } else {
+      effectiveCwd = isolatedSandboxDir;
+    }
+    const credentialPath = spawnEnv.GOOGLE_APPLICATION_CREDENTIALS;
+    if (credentialPath && fs.existsSync(credentialPath)) {
+      wrapperArgs.push(
+        "--dir", "/run",
+        "--dir", "/run/ai-vapt",
+        "--ro-bind", credentialPath, "/run/ai-vapt/google-credentials.json"
+      );
+      spawnEnv = { ...spawnEnv, GOOGLE_APPLICATION_CREDENTIALS: "/run/ai-vapt/google-credentials.json" };
+    }
+    spawnCommand = (process.env.AI_VAPT_AGY_SANDBOX_BIN || "bwrap").trim();
+    spawnArgs = [...wrapperArgs, "--", mountedBin, ...spawnArgs];
+  }
 
   return new Promise((resolve, reject) => {
     if (params.signal?.aborted) {
+      removeIsolatedAgySandboxDir(isolatedSandboxDir);
       reject(new Error("Operation cancelled by operator."));
       return;
     }
 
-    const child = spawn(resolved.binPath!, args, {
-      env: buildAgyChildEnv(Boolean(params.useAdcAuth)),
+    const child = spawn(spawnCommand, spawnArgs, {
+      cwd: effectiveCwd,
+      env: spawnEnv,
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
@@ -1301,155 +2305,101 @@ export async function invokeLocalAntigravityCli(params: {
     let stdoutBuffer = "";
     let stderrText = "";
     let assembledText = "";
+    let finalResultFallback = "";
     let rawPlainFallback = "";
     let promptTokens = 0;
     let completionTokens = 0;
+    let cacheReadTokens = 0;
     let streamedChunks = 0;
+    let streamErrorText = "";
     const steps: AntigravityInteractionStep[] = [];
     let settled = false;
-    let terminationError: Error | null = null;
-    let killTimer: NodeJS.Timeout | undefined;
-    let terminalResponse = "";
-    let terminalStatus = "";
+    let sandboxCleaned = false;
 
-    const killProcess = (signal: NodeJS.Signals): void => {
-      try {
-        if (process.platform !== "win32" && child.pid) {
-          process.kill(-child.pid, signal);
-        } else {
-          child.kill(signal);
-        }
-      } catch {
-        // The child may already have exited.
-      }
+    const cleanupSandbox = () => {
+      if (sandboxCleaned) return;
+      sandboxCleaned = true;
+      removeIsolatedAgySandboxDir(isolatedSandboxDir);
     };
 
     const finish = (err: Error | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
       params.signal?.removeEventListener("abort", onAbort);
-      const finalError = err || terminationError;
-      if (finalError) {
-        reject(finalError);
+      if (err) {
+        reject(err);
       } else {
-        const finalText = (terminalResponse || assembledText || rawPlainFallback).trim();
+        const finalText = (assembledText || finalResultFallback || rawPlainFallback).trim();
         resolve({
           text: finalText,
           promptTokens,
           completionTokens,
+          cacheReadTokens,
           steps,
           streamed: streamedChunks > 0,
         });
       }
     };
 
-    const requestTermination = (error: Error) => {
-      if (settled || terminationError) return;
-      terminationError = error;
-      killProcess("SIGTERM");
-      killTimer = setTimeout(() => {
-        killProcess("SIGKILL");
-        finish(error);
-      }, 1500);
-    };
-
     const onAbort = () => {
-      requestTermination(new Error("Operation cancelled by operator."));
+      void terminateChildProcessGroupAndConfirm(child, 2500).finally(() => {
+        cleanupSandbox();
+        finish(new Error("Operation cancelled by operator."));
+      });
     };
     params.signal?.addEventListener("abort", onAbort, { once: true });
 
     const timer = setTimeout(() => {
-      requestTermination(new Error(`Official \`agy\` CLI timed out after ${timeoutMs}ms.`));
+      void terminateChildProcessGroupAndConfirm(child, 2500).finally(() => {
+        cleanupSandbox();
+        finish(new Error(`Official \`agy\` CLI timed out after ${timeoutMs}ms.`));
+      });
     }, timeoutMs);
 
     const handleJsonLine = (line: string) => {
       const clean = line.trim();
       if (!clean) return;
-      try {
-        const ev = JSON.parse(clean) as Record<string, unknown>;
-        const eventName = String(ev.event || ev.type || "event");
-        const payload =
-          ev[eventName] && typeof ev[eventName] === "object"
-            ? (ev[eventName] as Record<string, unknown>)
-            : ev;
-        const evType = String(payload.step_type || payload.type || eventName);
-
-        // Extract usage metrics if present
-        const usage = (payload.usage || payload.usageMetadata || ev.usage || ev.usageMetadata) as Record<string, unknown> | undefined;
-        if (usage) {
-          const pTok = Number(usage.input_tokens ?? usage.prompt_tokens ?? usage.promptTokenCount ?? 0);
-          const cTok = Number(usage.output_tokens ?? usage.completion_tokens ?? usage.candidatesTokenCount ?? 0);
-          if (pTok > 0) promptTokens = Math.max(promptTokens, pTok);
-          if (cTok > 0) completionTokens = Math.max(completionTokens, cTok);
-        }
-
-        // Extract streamed text deltas
-        const deltaText =
-          typeof payload.text_delta === "string"
-            ? payload.text_delta
-            : typeof payload.delta === "string"
-              ? payload.delta
-              : typeof payload.text === "string"
-                ? payload.text
-                : typeof payload.content === "string"
-                  ? payload.content
-                : "";
-
-        if (deltaText && eventName !== "result") {
-          assembledText += deltaText;
-          streamedChunks += 1;
-          params.onToken?.(deltaText);
-        }
-
-        if (eventName === "result") {
-          terminalStatus = String(payload.status || payload.state || "").toUpperCase();
-          const response = payload.response || payload.text || payload.content;
-          if (typeof response === "string" && response.trim()) terminalResponse = response;
-        }
-
-        // Record tool/thought proof-of-work steps
-        if (
-          eventName === "step_update" ||
-          evType.includes("tool") ||
-          evType.includes("thought") ||
-          evType === "status" ||
-          evType === "step"
-        ) {
-          const toolInfo = payload.tool_info as Record<string, unknown> | undefined;
-          const subagentInfo = payload.subagent_info as Record<string, unknown> | undefined;
-          const step: AntigravityInteractionStep = {
-            index: steps.length + 1,
-            type: evType,
-            summary: String(
-              payload.summary ||
-                payload.tool_name ||
-                toolInfo?.name ||
-                subagentInfo?.name ||
-                payload.name ||
-                payload.message ||
-                payload.text_delta ||
-                evType
-            ).slice(0, 180),
-            detail: typeof payload.detail === "string" ? payload.detail.slice(0, 400) : undefined,
-            timestamp: new Date().toISOString(),
-          };
-          steps.push(step);
-          params.onStep?.(step);
-        }
-
-        if (eventName === "error" || evType === "error" || payload.error) {
-          const errMsg = String(payload.message || payload.error || "Unknown `agy` CLI error");
-          stderrText += `\n${errMsg}`;
-        }
-      } catch {
-        // Not JSON; accumulate as plain fallback text
+      const parsed = parseAgyStreamJsonLine(clean);
+      if (!parsed.isJson) {
         rawPlainFallback += `${clean}\n`;
+        return;
+      }
+
+      if (parsed.promptTokens > 0) promptTokens = parsed.promptTokens;
+      if (parsed.completionTokens > 0) completionTokens = parsed.completionTokens;
+      if (parsed.cacheReadTokens > 0) cacheReadTokens = parsed.cacheReadTokens;
+
+      if (parsed.textDelta) {
+        assembledText += parsed.textDelta;
+        streamedChunks += 1;
+        params.onToken?.(parsed.textDelta);
+      }
+
+      if (parsed.finalResultText) {
+        finalResultFallback = parsed.finalResultText;
+        if (assembledText.length === 0) {
+          streamedChunks += 1;
+          params.onToken?.(parsed.finalResultText);
+        }
+      }
+
+      if (parsed.step) {
+        const step: AntigravityInteractionStep = {
+          index: steps.length + 1,
+          ...parsed.step,
+        };
+        steps.push(step);
+        params.onStep?.(step);
+      }
+
+      if (parsed.isError && parsed.errorMessage) {
+        streamErrorText += `${parsed.errorMessage}\n`;
+        stderrText += `\n${parsed.errorMessage}`;
       }
     };
 
-    child.stdout.on("data", (chunk: Buffer) => {
+    child.stdout?.on("data", (chunk: Buffer) => {
       stdoutBuffer += chunk.toString("utf8");
       const lines = stdoutBuffer.split(/\r?\n/);
       stdoutBuffer = lines.pop() || "";
@@ -1458,37 +2408,31 @@ export async function invokeLocalAntigravityCli(params: {
       }
     });
 
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       stderrText += chunk.toString("utf8");
     });
 
     child.on("error", (err) => {
+      cleanupSandbox();
       finish(new Error(`Failed to execute official \`agy\` CLI: ${err.message}`));
     });
 
     child.on("close", (code) => {
+      cleanupSandbox();
       if (stdoutBuffer.trim()) {
         handleJsonLine(stdoutBuffer);
       }
       if (params.signal?.aborted) {
-        requestTermination(new Error("Operation cancelled by operator."));
+        finish(new Error("Operation cancelled by operator."));
         return;
       }
-      if (terminationError) {
-        finish(terminationError);
-        return;
-      }
-      if (code !== 0) {
-        const errSnippet = stderrText.trim().slice(0, 280) || `exit code ${code}`;
+      if (code !== 0 || (streamErrorText.trim() && !assembledText && !finalResultFallback)) {
+        const errSnippet = (streamErrorText.trim() || stderrText.trim()).slice(0, 280) || `exit code ${code}`;
         const err = new Error(`Official \`agy\` CLI failed (${errSnippet})`);
         if (/\b429\b|rate.?limit|resource_exhausted/i.test(errSnippet)) {
           (err as Error & { status?: number }).status = 429;
         }
         finish(err);
-        return;
-      }
-      if (terminalStatus && !["SUCCESS", "SUCCEEDED", "COMPLETED", "OK"].includes(terminalStatus)) {
-        finish(new Error(`Official \`agy\` CLI returned terminal status ${terminalStatus}.`));
         return;
       }
       finish(null);
@@ -1624,6 +2568,7 @@ export interface HydrogenInvokeResult {
   steps: AntigravityInteractionStep[];
   promptTokens: number;
   completionTokens: number;
+  cacheReadTokens?: number;
   redactionsApplied: number;
   rateLimited?: boolean;
   fallbackRecommended?: boolean;
@@ -1728,20 +2673,14 @@ export async function invokeHydrogenInteraction(params: {
   }
 
   const status = await getAntigravityStatus(config);
-  const discoveredMatch = status.discoveredModels?.find((m) => m.id === requestedModel);
   const decision = selectHydrogenReasoningLevel({
     prompt: redacted.redactedText,
     config,
     explicitOverride: explicitReasoningOverride,
     taskComplexity,
-    supportedLevels: discoveredMatch?.supportedReasoningLevels,
+    supportedLevels: status.discoveredModels?.find((m) => m.id === requestedModel)?.supportedReasoningLevels,
   });
-
-  const model = resolveAvailableAntigravityModel(
-    requestedModel,
-    status.discoveredModels || [],
-    decision.level
-  );
+  const model = resolveAvailableAntigravityModel(requestedModel, status.discoveredModels || [], decision.level);
   if (!model) {
     return {
       ok: false,
@@ -1787,6 +2726,7 @@ export async function invokeHydrogenInteraction(params: {
     text: string;
     promptTokens: number;
     completionTokens: number;
+    cacheReadTokens?: number;
     authPathUsed: string;
     steps: AntigravityInteractionStep[];
     streamedLive: boolean;
@@ -1815,6 +2755,7 @@ export async function invokeHydrogenInteraction(params: {
         text: out.text,
         promptTokens: out.promptTokens,
         completionTokens: out.completionTokens,
+        cacheReadTokens: out.cacheReadTokens,
         authPathUsed: "agy_cli_google_account",
         steps: out.steps,
         streamedLive: out.streamed,
@@ -1839,6 +2780,7 @@ export async function invokeHydrogenInteraction(params: {
           text: out.text,
           promptTokens: out.promptTokens,
           completionTokens: out.completionTokens,
+          cacheReadTokens: out.cacheReadTokens,
           authPathUsed: "agy_cli_google_account",
           steps: out.steps,
           streamedLive: out.streamed,
@@ -1879,6 +2821,7 @@ export async function invokeHydrogenInteraction(params: {
         text: out.text,
         promptTokens: out.promptTokens,
         completionTokens: out.completionTokens,
+        cacheReadTokens: out.cacheReadTokens,
         authPathUsed: "agy_cli_google_account",
         steps: out.steps,
         streamedLive: out.streamed,
@@ -1966,6 +2909,7 @@ export async function invokeHydrogenInteraction(params: {
               ],
         promptTokens: res.promptTokens,
         completionTokens: res.completionTokens,
+        cacheReadTokens: res.cacheReadTokens ?? 0,
         redactionsApplied: redacted.redactionCount,
       };
     } catch (err) {

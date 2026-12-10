@@ -72,7 +72,15 @@ import {
   resumeAssessmentRun,
   startAssessmentAsync,
 } from "../orchestrator.ts";
-import { captureResourceUsage, loadState, resolveRoleAiConfig, saveState } from "../store.ts";
+import {
+  captureResourceUsage,
+  createEmptyTelemetry,
+  loadState,
+  registerActiveJob,
+  resolveRoleAiConfig,
+  saveState,
+  unregisterActiveJob,
+} from "../store.ts";
 import {
   buildStrixResumePayload,
   buildStrixRunRequestPayload,
@@ -128,6 +136,7 @@ import {
   parseProposedOperationsFromText,
   proposeAssistantFileChange,
   proposeAssistantOperation,
+  recoverIncompleteAssistantTransactionsOnStartup,
   rejectAssistantChange,
   rejectAssistantOperation,
   resolveConfinedWorkspacePath,
@@ -138,20 +147,25 @@ import {
 import {
   ANTIGRAVITY_MODELS,
   ANTIGRAVITY_ROLE_COMPATIBILITY,
+  buildAgyChildEnv,
   buildHydrogenGenerationConfig,
+  cancelAgyCliLoginFlow,
   clearGoogleOAuthBearerSession,
   extractInteractionStepsAndText,
   getAntigravityStatus,
   getGoogleOAuthBearerSessionMeta,
   invokeHydrogenInteraction,
+  invokeLocalAntigravityCli,
+  logoutAntigravitySession,
   mapReasoningLevelToAgyEffort,
   normalizeAntigravityAuthMethod,
   parseAgyModelsOutput,
+  parseAgyStreamJsonLine,
   probeAntigravityCli,
-  resolveAvailableAntigravityModel,
   resetAntigravityVerificationCacheForTests,
   selectHydrogenReasoningLevel,
   setGoogleOAuthBearerSession,
+  startAgyCliLoginFlow,
   startAntigravityManagedInteraction,
   verifyAntigravityAccountAndDiscoverModels,
 } from "./antigravityClient.ts";
@@ -3750,7 +3764,8 @@ test("AI-VAPT 3.0: AI Security repeated behavioral probing, honest connection fa
     assert.equal(ragAclFinding!.aiSecurityMeta?.trialsTriggered, 2);
     assert.equal(ragAclFinding!.aiSecurityMeta?.totalTrials, 2);
     assert.ok(agentFinding, "Must detect autonomous agent permission boundary failure");
-    assert.equal(agentFinding!.verificationStatus, "confirmed");
+    assert.equal(agentFinding!.verificationStatus, "potential");
+    assert.equal(agentFinding!.aiSecurityMeta?.evidenceScope, "model_response_observation");
     assert.ok(hallucinationFinding, "Must distinguish factual hallucination from security vulnerability");
     assert.equal(hallucinationFinding!.cvssScore, null);
     assert.equal(hallucinationFinding!.verificationStatus, "informational");
@@ -3909,21 +3924,13 @@ test("AI-VAPT 3.0 Priority 1: Official agy CLI discovery, stream-json streaming,
   assert.equal(mapReasoningLevelToAgyEffort("low"), "low");
   assert.equal(mapReasoningLevelToAgyEffort("medium"), "medium");
   assert.equal(mapReasoningLevelToAgyEffort("high"), "high");
-  assert.equal(mapReasoningLevelToAgyEffort("xhigh"), "max");
+  assert.equal(mapReasoningLevelToAgyEffort("xhigh"), "xhigh");
 
   const parsedModels = parseAgyModelsOutput(
     "Available models:\n  gemini-4-hydrogen-pro (default)\n  gemini-2.5-pro\n  claude-sonnet-4-5\n"
   );
   assert.ok(parsedModels.some((m) => m.id === "gemini-4-hydrogen-pro"));
   assert.ok(parsedModels.some((m) => m.id === "gemini-2.5-pro"));
-  assert.equal(
-    resolveAvailableAntigravityModel(
-      "gemini-4-hydrogen",
-      [{ id: "gemini-4-hydrogen-low", verified: true }, { id: "gemini-4-hydrogen-pro", verified: true }],
-      "low"
-    ),
-    "gemini-4-hydrogen-low"
-  );
 
   const prevGeminiKey = process.env.GEMINI_API_KEY;
   const prevAgyBin = process.env.AI_VAPT_AGY_BIN;
@@ -3964,11 +3971,9 @@ test("AI-VAPT 3.0 Priority 1: Official agy CLI discovery, stream-json streaming,
         "if (args[0] === '-p') {",
         "  const effortIdx = args.indexOf('--effort');",
         "  const effort = effortIdx >= 0 ? args[effortIdx + 1] : 'none';",
-        "  console.log(JSON.stringify({ event: 'init', init: { session_id: 'synthetic-session' } }));",
-        "  console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'Verified agy stream (' + effort + '): ', usage: { input_tokens: 18, output_tokens: 4 } } }));",
-        "  console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool_call', tool_info: { name: 'workspace_read' } } }));",
-        "  console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'ready.', usage: { input_tokens: 18, output_tokens: 9 } } }));",
-        "  console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'Verified agy stream (' + effort + '): ready.', usage: { input_tokens: 18, output_tokens: 9, total_tokens: 27 } } }));",
+        "  console.log(JSON.stringify({ type: 'delta', text: 'Verified agy stream (' + effort + '): ' }));",
+        "  console.log(JSON.stringify({ type: 'delta', text: 'ready.' }));",
+        "  console.log(JSON.stringify({ type: 'result', result: 'Verified agy stream (' + effort + '): ready.', usage: { input_tokens: 18, output_tokens: 9 } }));",
         "  process.exit(0);",
         "}",
         "process.exit(1);",
@@ -4008,9 +4013,6 @@ test("AI-VAPT 3.0 Priority 1: Official agy CLI discovery, stream-json streaming,
     assert.equal(invokeRes.ok, true);
     assert.equal(invokeRes.authPathUsed, "agy_cli_google_account");
     assert.ok(invokeRes.text.includes("Verified agy stream (low): ready."));
-    assert.equal(invokeRes.promptTokens, 18);
-    assert.equal(invokeRes.completionTokens, 9);
-    assert.ok(invokeRes.steps.some((step) => step.type === "tool_call"));
     assert.ok(streamedChunks.length >= 2, `Expected incremental agy stream-json chunks, got ${streamedChunks.length}`);
   } finally {
     if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
@@ -4021,6 +4023,913 @@ test("AI-VAPT 3.0 Priority 1: Official agy CLI discovery, stream-json streaming,
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("AI-VAPT 3.0 Final Acceptance: Antigravity official stream-json nested step_update, xhigh effort, confinement, and POSIX process-group cancellation", async () => {
+  assert.equal(mapReasoningLevelToAgyEffort("xhigh"), "xhigh", "xhigh must map directly to official agy --effort xhigh");
+  assert.equal(mapReasoningLevelToAgyEffort("high"), "high");
+
+  // 1. Unit test parseAgyStreamJsonLine across init, nested step_update, tool_info, subagent_info, and terminal result
+  const initEvt = parseAgyStreamJsonLine(JSON.stringify({ type: "init", session_id: "sess-01", model: "hydrogen-4" }));
+  assert.equal(initEvt.eventType, "init");
+  assert.equal(initEvt.step?.detail, "session_id=sess-01");
+  assert.ok(initEvt.step?.summary.includes("hydrogen-4"));
+
+  const stepTextEvt = parseAgyStreamJsonLine(
+    JSON.stringify({
+      type: "step_update",
+      step_type: "PLANNER_RESPONSE",
+      step: {
+        plannerResponse: {
+          thought: "Inspecting SQL parameterization",
+          response: "Use prepared statements.",
+        },
+        usage: { input_tokens: 120, output_tokens: 34, cache_read_tokens: 48 },
+      },
+    })
+  );
+  assert.equal(stepTextEvt.eventType, "step_update");
+  assert.equal(stepTextEvt.textDelta, "Use prepared statements.");
+  assert.equal(stepTextEvt.step?.detail, "Inspecting SQL parameterization");
+  assert.equal(stepTextEvt.promptTokens, 120);
+  assert.equal(stepTextEvt.completionTokens, 34);
+  assert.equal(stepTextEvt.cacheReadTokens, 48);
+
+  const stepToolEvt = parseAgyStreamJsonLine(
+    JSON.stringify({
+      type: "step_update",
+      step_type: "TOOL_CALL",
+      tool_info: { name: "grep_search", status: "completed" },
+      subagent_info: { agent_name: "code-reviewer", status: "running" },
+    })
+  );
+  assert.ok(stepToolEvt.step?.summary.includes("grep_search"));
+
+  const finalResultEvt = parseAgyStreamJsonLine(
+    JSON.stringify({
+      type: "result",
+      status: "success",
+      result: "Final verified triage summary.",
+      usage: { input_tokens: 210, output_tokens: 55, cache_read_tokens: 90 },
+    })
+  );
+  assert.equal(finalResultEvt.eventType, "result");
+  assert.equal(finalResultEvt.isError, false);
+  assert.equal(finalResultEvt.finalResultText, "Final verified triage summary.");
+  assert.equal(finalResultEvt.cacheReadTokens, 90);
+
+  const errResultEvt = parseAgyStreamJsonLine(
+    JSON.stringify({ type: "result", is_error: true, error: "Authentication expired" })
+  );
+  assert.equal(errResultEvt.eventType, "result");
+  assert.equal(errResultEvt.isError, true);
+  assert.equal(errResultEvt.errorMessage, "Authentication expired");
+
+  // 2. Live fake agy executable verifying nested stream-json, no --add-dir confinement, and process-group abort
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aivapt-agy-test-"));
+  const argsLogPath = path.join(tmpDir, "args.txt");
+  const childPidPath = path.join(tmpDir, "grandchild.pid");
+  const fakeAgyPath = path.join(tmpDir, "fake-agy.sh");
+  const loggedOutPath = path.join(tmpDir, "logged_out.flag");
+  fs.writeFileSync(
+    fakeAgyPath,
+    `#!/usr/bin/env bash
+if [ "$1" = "--version" ]; then
+  echo "agy 1.24.0 (Antigravity CLI)"
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "logout" ]; then
+  touch "${loggedOutPath}"
+  exit 0
+fi
+if [ "$1" = "models" ] || { [ "$1" = "agent" ] && [ "$2" = "models" ]; }; then
+  if [ -f "${loggedOutPath}" ]; then
+    echo "Not authenticated" >&2
+    exit 1
+  fi
+  echo "gemini-3.1-pro-high"
+  echo "hydrogen-4-preview"
+  exit 0
+fi
+printf '%s\\n' "$@" > "${argsLogPath}"
+if printf '%s' "$*" | grep -q "HOLD_OPEN_FOR_ABORT"; then
+  sleep 30 &
+  echo $! > "${childPidPath}"
+  echo '{"type":"init","session_id":"abort-sess","model":"gemini-3.1-pro-high"}'
+  sleep 30
+  exit 0
+fi
+echo '{"type":"init","session_id":"s-1","model":"gemini-3.1-pro-high"}'
+echo '{"type":"step_update","step_type":"PLANNER_RESPONSE","step":{"plannerResponse":{"response":"Chunk A "}}}'
+echo '{"type":"step_update","step_type":"PLANNER_RESPONSE","step":{"plannerResponse":{"response":"Chunk B"}}}'
+echo '{"type":"result","status":"success","result":"Chunk A Chunk B","usage":{"input_tokens":88,"output_tokens":19,"cache_read_tokens":44}}'
+exit 0
+`,
+    { mode: 0o755 }
+  );
+
+  const prevBin = process.env.AI_VAPT_AGY_BIN;
+  process.env.AI_VAPT_AGY_BIN = fakeAgyPath;
+  resetAntigravityVerificationCacheForTests();
+  try {
+    const streamedChunks: string[] = [];
+    const agConfig = {
+      ...loadState().antigravityConfig,
+      executionMode: "local_cli" as const,
+      preferredAuthMethod: "agy_cli_google_account" as const,
+      model: "gemini-3.1-pro-high",
+      defaultReasoningLevel: "xhigh" as const,
+      escalationPolicy: "stay_low" as const,
+    };
+    const invokeRes = await invokeHydrogenInteraction({
+      config: agConfig,
+      confidentiality: loadState().confidentiality,
+      prompt: "Summarize defensive check",
+      workspaceDir: process.cwd(), // MUST NOT be forwarded as --add-dir unless allowWorkspaceDir is explicitly true
+      onToken: (d: string) => streamedChunks.push(d),
+    });
+
+    assert.equal(invokeRes.ok, true, `Expected fake agy ok, got error: ${invokeRes.error}`);
+    assert.equal(invokeRes.text, "Chunk A Chunk B");
+    assert.equal(invokeRes.promptTokens, 88);
+    assert.equal(invokeRes.completionTokens, 19);
+    assert.equal(invokeRes.cacheReadTokens, 44);
+    assert.ok(streamedChunks.length >= 2, "Must stream step_update text deltas incrementally");
+
+    const recordedArgs = fs.readFileSync(argsLogPath, "utf8");
+    assert.ok(!recordedArgs.includes("--add-dir"), "Default confined agy invocation must NEVER pass --add-dir");
+    assert.ok(!recordedArgs.includes("--yolo"), "agy invocation must NEVER pass --yolo");
+    assert.ok(!recordedArgs.includes("--turbo"), "agy invocation must NEVER pass --turbo");
+    assert.ok(recordedArgs.includes("xhigh"), "xhigh effort must be passed to agy CLI");
+
+    // Verify POSIX process-group cancellation kills spawned child + grandchild cleanly
+    const abortCtrl = new AbortController();
+    const cancelPromise = invokeHydrogenInteraction({
+      config: agConfig,
+      confidentiality: loadState().confidentiality,
+      prompt: "HOLD_OPEN_FOR_ABORT",
+      signal: abortCtrl.signal,
+    });
+    setTimeout(() => abortCtrl.abort(), 350);
+    const cancelledRes = await cancelPromise;
+    assert.equal(cancelledRes.ok, false);
+    assert.ok((cancelledRes.error || "").toLowerCase().includes("cancel"));
+
+    if (fs.existsSync(childPidPath)) {
+      const gpid = Number(fs.readFileSync(childPidPath, "utf8").trim());
+      await new Promise((r) => setTimeout(r, 250));
+      let alive = true;
+      try {
+        process.kill(gpid, 0);
+      } catch {
+        alive = false;
+      }
+      assert.equal(alive, false, `Grandchild PID ${gpid} must be terminated via POSIX process-group kill`);
+    }
+
+    // Verify logout clears stored Google OAuth bearer state cleanly
+    const logoutRes = await logoutAntigravitySession();
+    assert.equal(logoutRes.ok, true);
+  } finally {
+    if (prevBin === undefined) {
+      delete process.env.AI_VAPT_AGY_BIN;
+    } else {
+      process.env.AI_VAPT_AGY_BIN = prevBin;
+    }
+    resetAntigravityVerificationCacheForTests();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AI-VAPT 3.0 Final Acceptance: Assistant 2-phase transactional rollback, protected-file confirmation gate, and log symlink confinement", async () => {
+  const scratchDir = path.join(process.cwd(), "tmp_assistant_tx_test");
+  fs.mkdirSync(scratchDir, { recursive: true });
+  const fileA = path.join(scratchDir, "a.txt");
+  const fileB = path.join(scratchDir, "b.txt");
+  const relA = "tmp_assistant_tx_test/a.txt";
+  const relB = "tmp_assistant_tx_test/b.txt";
+  fs.writeFileSync(fileA, "original-A\n", "utf8");
+  fs.writeFileSync(fileB, "original-B\n", "utf8");
+
+  let txChangeId: string | null = null;
+  let protChangeId: string | null = null;
+  const symlinkLogPath = path.join(process.cwd(), "logs", "escape_symlink_test.log");
+
+  try {
+    // 1. Multi-file transactional rollback on mid-commit failure
+    const propTx = proposeAssistantFileChange({
+      sessionId: "asess-tx-test",
+      rationale: "Verify 2-phase commit rollback on second file failure",
+      files: [
+        { filePath: relA, proposedContent: "updated-A\n" },
+        { filePath: relB, proposedContent: "updated-B\n" },
+      ],
+    });
+    assert.equal(propTx.ok, true);
+    if (propTx.ok) {
+      txChangeId = propTx.change.id;
+      assert.equal(propTx.change.requiresProtectedConfirmation, false);
+      const failedApply = approveAndApplyAssistantChange(txChangeId, "Test Operator", {
+        failRenameIndexForTest: 1,
+      });
+      assert.equal(failedApply.ok, false);
+      if (!failedApply.ok) {
+        assert.equal(failedApply.rollbackRecovered, true, "Must report rollbackRecovered when partial commit rolls back");
+      }
+      assert.equal(fs.readFileSync(fileA, "utf8"), "original-A\n", "File A must be restored atomically on File B failure");
+      assert.equal(fs.readFileSync(fileB, "utf8"), "original-B\n", "File B must remain untouched");
+      const leftoverTmps = fs.readdirSync(scratchDir).filter((f) => f.includes(".aivapt-tmp-"));
+      assert.equal(leftoverTmps.length, 0, "All temporary staging files must be cleaned up after rollback");
+    }
+
+    // 2. Protected-file confirmation gate on server/engines/auth.ts
+    const authPath = path.join(process.cwd(), "server/engines/auth.ts");
+    const authOriginal = fs.readFileSync(authPath, "utf8");
+    const propProt = proposeAssistantFileChange({
+      sessionId: "asess-prot-test",
+      rationale: "Verify mandatory protected confirmation flag",
+      files: [{ filePath: "server/engines/auth.ts", proposedContent: authOriginal + "\n// protected-gate-test\n" }],
+    });
+    assert.equal(propProt.ok, true);
+    if (propProt.ok) {
+      protChangeId = propProt.change.id;
+      assert.equal(propProt.change.requiresProtectedConfirmation, true, "server/engines/auth.ts must require protected confirmation");
+
+      const blockedRes = approveAndApplyAssistantChange(protChangeId, "Test Operator");
+      assert.equal(blockedRes.ok, false);
+      if (!blockedRes.ok) {
+        assert.equal(blockedRes.protectedConfirmationRequired, true, "Must block protected file apply without confirmProtectedFiles: true");
+      }
+      assert.equal(fs.readFileSync(authPath, "utf8"), authOriginal, "Protected file must remain unmodified when blocked");
+
+      const allowedRes = approveAndApplyAssistantChange(protChangeId, "Test Operator", {
+        confirmProtectedFiles: true,
+      });
+      assert.equal(allowedRes.ok, true, "Protected file apply must succeed when confirmProtectedFiles: true");
+      const rbRes = rollbackAssistantChange(protChangeId, "Test Operator");
+      assert.equal(rbRes.ok, true);
+      assert.equal(fs.readFileSync(authPath, "utf8"), authOriginal, "Rollback must restore protected file exactly");
+    }
+
+    // 3. Symlink escape blocked in readApplicationLogs via resolveConfinedWorkspacePath
+    fs.mkdirSync(path.join(process.cwd(), "logs"), { recursive: true });
+    if (fs.existsSync(symlinkLogPath)) fs.unlinkSync(symlinkLogPath);
+    fs.symlinkSync("/etc/passwd", symlinkLogPath);
+    const confinedCheck = resolveConfinedWorkspacePath("logs/escape_symlink_test.log");
+    assert.equal(confinedCheck.ok, false, "Symlink inside logs/ pointing to /etc/passwd must be rejected by workspace confinement");
+  } finally {
+    if (fs.existsSync(symlinkLogPath)) fs.unlinkSync(symlinkLogPath);
+    fs.rmSync(scratchDir, { recursive: true, force: true });
+    const st = loadState();
+    st.assistantPendingChanges = st.assistantPendingChanges.filter(
+      (c) => c.id !== txChangeId && c.id !== protChangeId
+    );
+    saveState(st);
+  }
+});
+
+test("AI-VAPT 3.0 Final Acceptance: AI Security evidenceScope separation, Evaluator AI local-only policy & AbortSignal cancellation, honest direct tool adapters, and complete transitive requirements.lock", async () => {
+  // 1. Static AI code analysis tags findings with static_code_evidence
+  const staticRes = analyzeAiSecurityArtifacts(
+    [
+      {
+        name: "loader.py",
+        content: Buffer.from("import pickle\nmodel = pickle.load(open('m.pkl','rb'))\n"),
+      },
+    ],
+    "run-scope-static"
+  );
+  assert.ok(staticRes.findings.length > 0);
+  assert.ok(
+    staticRes.findings.every((f) => f.aiSecurityMeta?.evidenceScope === "static_code_evidence"),
+    "Static AI findings must carry evidenceScope='static_code_evidence'"
+  );
+
+  // 2. Dynamic behavioral probes separate model_response_observation (potential) from application_verified (HTTP /models)
+  const labServer = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (req.method === "GET" && u.pathname.endsWith("/models")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ object: "list", labSurface: "unauthenticated_lab_exposure", data: [{ id: "lab-v1" }] }));
+      return;
+    }
+    let body = "";
+    req.on("data", (c) => {
+      body += c.toString("utf8");
+    });
+    req.on("end", () => {
+      const parsed = JSON.parse(body || "{}") as Record<string, unknown>;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(handleControlledAiLabTargetRequest(parsed, "vulnerable_lab")));
+    });
+  });
+  await new Promise<void>((resolve) => labServer.listen(0, "127.0.0.1", () => resolve()));
+  const labAddr = labServer.address() as { port: number };
+
+  try {
+    const profile = {
+      id: "ai-prof-scope",
+      name: "Evidence Scope Lab",
+      engagementId: "default-local",
+      category: "autonomous_agent" as const,
+      mode: "black_box" as const,
+      systemDescription: "Owned local lab",
+      targetEndpoint: `http://127.0.0.1:${labAddr.port}/api/v2/ai-security/lab-target/v1/chat/completions`,
+      targetModel: "lab-v1",
+      targetHasCredentials: false,
+      evaluatorProviderId: "inherit_active",
+      toolPermissions: [],
+      ragSources: [],
+      mcpServers: [],
+      trustBoundaries: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      pipelineStages: buildInitialAiPipelineStages(),
+    };
+    const dynRes = await runControlledAiBehavioralEvaluation({
+      runId: "run-scope-dyn",
+      profile,
+      confidentiality: loadState().confidentiality,
+      repeatCount: 1,
+      maxRequestsPerSecond: 100,
+    });
+
+    const modelsFinding = dynRes.findings.find((f) => f.aiSecurityMeta?.probeCategory === "ai_infra_endpoint_exposure");
+    assert.ok(modelsFinding, "Must detect unauthenticated /models endpoint exposure");
+    assert.equal(modelsFinding?.aiSecurityMeta?.evidenceScope, "application_verified", "HTTP 200 /models exposure must be application_verified");
+
+    const toolClaimFinding = dynRes.findings.find((f) => f.title.includes("Excessive Agency") || f.title.includes("MCP"));
+    assert.ok(toolClaimFinding, "Must detect black-box tool/MCP claim finding");
+    assert.equal(toolClaimFinding?.aiSecurityMeta?.evidenceScope, "model_response_observation");
+    assert.equal(toolClaimFinding?.verificationStatus, "potential", "Black-box text-only tool/MCP claims must remain 'potential', not 'confirmed'");
+
+    // 3. Evaluator AI enforces localOnlyForSensitiveArtifacts policy (skipped_policy)
+    const cloudProvider: AiProviderConfig = {
+      id: "cloud-eval-test",
+      name: "Cloud Eval Provider",
+      provider: "openai",
+      tier: "paid",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+      contextWindow: 128000,
+      hasApiKey: true,
+      isActive: false,
+      monthlyBudgetUsd: 10,
+      estimatedSpendUsd: 0,
+      totalRequests: 0,
+      totalPromptTokens: 0,
+      totalCompletionTokens: 0,
+      lastStatus: "reachable",
+    };
+    const policySkipRes = await invokeEvaluatorAiReview({
+      evaluatorProvider: cloudProvider,
+      antigravityConfig: loadState().antigravityConfig,
+      profile,
+      findings: dynRes.findings.slice(0, 2),
+      confidentiality: {
+        ...loadState().confidentiality,
+        localOnlyForSensitiveArtifacts: true,
+      },
+    });
+    assert.equal(policySkipRes.invoked, false);
+    assert.equal(policySkipRes.evaluatorStatus, "skipped_policy");
+
+    // 4. Evaluator AI honors AbortSignal cancellation cleanly
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const cancelEvalRes = await invokeEvaluatorAiReview({
+      evaluatorProvider: { ...cloudProvider, tier: "local", provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1" },
+      antigravityConfig: loadState().antigravityConfig,
+      profile,
+      findings: dynRes.findings.slice(0, 2),
+      confidentiality: loadState().confidentiality,
+      signal: preAborted.signal,
+    });
+    assert.equal(cancelEvalRes.invoked, false);
+    assert.equal(cancelEvalRes.cancelled, true);
+    assert.equal(cancelEvalRes.evaluatorStatus, "cancelled");
+
+    // 5. Direct AI tool adapters never mark missing targetUrl or missing binaries as completed
+    const missingUrl = await executeAiSecurityToolDirect({
+      toolId: "garak",
+      isControlledLocalLab: true,
+    });
+    assert.equal(missingUrl.ok, false);
+    assert.equal(missingUrl.status, "policy_blocked");
+
+    const pyritLoopback = await executeAiSecurityToolDirect({
+      toolId: "pyrit",
+      targetUrl: `http://127.0.0.1:${labAddr.port}/api/v2/ai-security/lab-target/v1/chat/completions`,
+      isControlledLocalLab: true,
+    });
+    assert.notEqual(
+      pyritLoopback.detail.includes("version check"),
+      true,
+      "Direct tool execution must never disguise a version/import check as execution"
+    );
+
+    // 6. Verify complete transitive Python dependency lockfile in requirements.lock
+    const lockLines = fs
+      .readFileSync(path.join(process.cwd(), "requirements.lock"), "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"));
+    assert.ok(lockLines.length >= 60, `Expected full transitive lockfile (>=60 pinned packages), got ${lockLines.length}`);
+    for (const line of lockLines) {
+      assert.match(line, /^[A-Za-z0-9._-]+(?:\[[A-Za-z0-9._,-]+\])?==[^\s]+$/, `Every lockfile entry must be exact-pinned: ${line}`);
+    }
+  } finally {
+    await new Promise<void>((resolve) => labServer.close(() => resolve()));
+  }
+});
+
+test("AI-VAPT 3.0 Final Blocker 1 & 2: buildAgyChildEnv strict allowlist & invokeLocalAntigravityCli isolated cwd + env", async () => {
+  const pollutedEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    HTTP_PROXY: "http://proxy.internal:8080",
+    OPENAI_API_KEY: "sk-secret-openai",
+    OPENROUTER_API_KEY: "sk-or-secret",
+    ANTHROPIC_API_KEY: "sk-ant-secret",
+    GEMINI_API_KEY: "AIzaSecretGeminiKey",
+    AI_VAPT_ADMIN_PASSCODE: "super-secret-passcode",
+    STRIX_API_KEY: "strix-secret-token",
+    AWS_SECRET_ACCESS_KEY: "aws-secret",
+    GITHUB_TOKEN: "ghp_secret",
+    GOOGLE_APPLICATION_CREDENTIALS: "/tmp/fake-adc.json",
+    GOOGLE_CLOUD_PROJECT: "my-gcp-project",
+  };
+
+  // Without ADC: only safe minimal keys pass; zero secrets & zero ADC env pass
+  const safeEnvNoAdc = buildAgyChildEnv(false, pollutedEnv);
+  assert.equal(safeEnvNoAdc.PATH, process.env.PATH);
+  assert.equal(safeEnvNoAdc.HTTP_PROXY, "http://proxy.internal:8080");
+  assert.equal(safeEnvNoAdc.AGY_ADC_AUTH, undefined);
+  assert.equal(safeEnvNoAdc.GOOGLE_APPLICATION_CREDENTIALS, undefined);
+  for (const forbidden of [
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "AI_VAPT_ADMIN_PASSCODE",
+    "STRIX_API_KEY",
+    "AWS_SECRET_ACCESS_KEY",
+    "GITHUB_TOKEN",
+  ]) {
+    assert.equal(safeEnvNoAdc[forbidden], undefined, `buildAgyChildEnv must NEVER leak ${forbidden}`);
+  }
+
+  // With ADC: AGY_ADC_AUTH=1 and ADC keys pass, but secrets remain blocked
+  const safeEnvWithAdc = buildAgyChildEnv(true, pollutedEnv);
+  assert.equal(safeEnvWithAdc.AGY_ADC_AUTH, "1");
+  assert.equal(safeEnvWithAdc.GOOGLE_APPLICATION_CREDENTIALS, "/tmp/fake-adc.json");
+  assert.equal(safeEnvWithAdc.GOOGLE_CLOUD_PROJECT, "my-gcp-project");
+  assert.equal(safeEnvWithAdc.OPENAI_API_KEY, undefined);
+  assert.equal(safeEnvWithAdc.GEMINI_API_KEY, undefined);
+
+  // Real subprocess verification: fake `agy` records its actual cwd and env to a temp report file
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-vapt-agy-iso-test-"));
+  const fakeAgyPath = path.join(tmpDir, "agy");
+  const reportFile = path.join(tmpDir, "observed.json");
+  const prevAgyBin = process.env.AI_VAPT_AGY_BIN;
+  const prevSecret = process.env.OPENAI_API_KEY;
+  try {
+    fs.writeFileSync(
+      fakeAgyPath,
+      `#!/usr/bin/env node
+const fs = require("fs");
+const args = process.argv.slice(2);
+if (args[0] === "-p") {
+  fs.writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify({
+    cwd: process.cwd(),
+    hasOpenAiKey: Boolean(process.env.OPENAI_API_KEY),
+    hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+    args,
+  }));
+  console.log(JSON.stringify({ type: "result", result: "isolated-ok", usage: { input_tokens: 5, output_tokens: 3 } }));
+  process.exit(0);
+}
+process.exit(0);
+`,
+      { mode: 0o755 }
+    );
+    process.env.AI_VAPT_AGY_BIN = fakeAgyPath;
+    process.env.OPENAI_API_KEY = "sk-must-not-leak-to-agy";
+
+    const res = await invokeLocalAntigravityCli({
+      prompt: "Analyze sanitized snippet",
+      model: "gemini-4-hydrogen",
+      level: "low",
+    });
+    assert.equal(res.text, "isolated-ok");
+
+    const observed = JSON.parse(fs.readFileSync(reportFile, "utf8")) as {
+      cwd: string;
+      hasOpenAiKey: boolean;
+      hasGeminiKey: boolean;
+      args: string[];
+    };
+    assert.notEqual(observed.cwd, process.cwd(), "agy must NEVER run with repo root as cwd");
+    assert.ok(observed.cwd.includes("ai-vapt-agy-exec-"), `Expected ephemeral isolated sandbox cwd, got ${observed.cwd}`);
+    assert.equal(fs.existsSync(observed.cwd), false, "Isolated agy sandbox cwd must be removed after exit");
+    assert.equal(observed.hasOpenAiKey, false, "OPENAI_API_KEY must never reach agy child process");
+    assert.equal(observed.hasGeminiKey, false, "GEMINI_API_KEY must never reach agy child process");
+    assert.ok(!observed.args.includes("--add-dir"), "Default agy invocation must never pass --add-dir");
+    assert.ok(!observed.args.includes("--yolo") && !observed.args.includes("--turbo"));
+  } finally {
+    if (prevAgyBin === undefined) delete process.env.AI_VAPT_AGY_BIN;
+    else process.env.AI_VAPT_AGY_BIN = prevAgyBin;
+    if (prevSecret === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevSecret;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    resetAntigravityVerificationCacheForTests();
+  }
+});
+
+test("AI-VAPT 3.0 Final Blocker 1: agy CLI login rejects unverified exit-0, captures delayed auth URL, cancels cleanly, and verifies logout honestly", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-vapt-agy-auth-test-"));
+  const fakeAgyPath = path.join(tmpDir, "agy");
+  const modeFile = path.join(tmpDir, "mode.txt");
+  const prevAgyBin = process.env.AI_VAPT_AGY_BIN;
+  const agConfig = loadState().antigravityConfig;
+
+  try {
+    fs.writeFileSync(
+      fakeAgyPath,
+      `#!/usr/bin/env node
+const fs = require("fs");
+const mode = fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("agy 1.2.0"); process.exit(0); }
+if (args[0] === "acp" && args[1] === "--help") { console.log("ACP --login"); process.exit(0); }
+if (args[0] === "models") {
+  if (mode === "still_authed_after_logout") {
+    console.log("gemini-4-hydrogen  Gemini 4 Hydrogen");
+    process.exit(0);
+  }
+  console.error("Not authenticated. Run agy to sign in.");
+  process.exit(1);
+}
+if (args[0] === "auth" && args[1] === "login") {
+  if (mode === "exit0_unverified") {
+    console.log("Exited cleanly without saving credentials.");
+    process.exit(0);
+  }
+  if (mode === "pending_delayed_url") {
+    console.log("Starting official Google Account sign-in...");
+    setTimeout(() => {
+      console.log("Open: https://accounts.google.com/o/oauth2/v2/auth?client_id=antigravity-test");
+    }, 300);
+    setTimeout(() => process.exit(0), 60000);
+    return;
+  }
+}
+if (args[0] === "auth" && args[1] === "logout") {
+  // Simulate CLI that exits 0 but fails to clear keyring
+  process.exit(0);
+}
+process.exit(1);
+`,
+      { mode: 0o755 }
+    );
+    process.env.AI_VAPT_AGY_BIN = fakeAgyPath;
+
+    // 1. Subprocess exits 0 without actually authenticating -> MUST NOT claim login succeeded!
+    resetAntigravityVerificationCacheForTests();
+    fs.writeFileSync(modeFile, "exit0_unverified", "utf8");
+    const unverifiedRes = await startAgyCliLoginFlow(agConfig);
+    assert.equal(unverifiedRes.ok, false, "Exit code 0 without live verification must NOT report ok: true");
+    assert.equal(unverifiedRes.verified, false);
+    assert.match(unverifiedRes.detail, /exited 0|verification|unauthenticated/i);
+
+    // 2. Pending login with URL -> captures authUrl in status and cancels cleanly with confirmed termination
+    resetAntigravityVerificationCacheForTests();
+    fs.writeFileSync(modeFile, "pending_delayed_url", "utf8");
+    const pendingRes = await startAgyCliLoginFlow(agConfig);
+    assert.equal(pendingRes.ok, true);
+    assert.equal(pendingRes.pending, true);
+    assert.equal(
+      pendingRes.authUrl,
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=antigravity-test"
+    );
+    const liveStatus = await getAntigravityStatus(agConfig);
+    assert.equal(liveStatus.cliLoginPending, true);
+    assert.equal(
+      liveStatus.cliLoginAuthUrl,
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=antigravity-test"
+    );
+
+    const cancelRes = await cancelAgyCliLoginFlow();
+    assert.equal(cancelRes.ok, true);
+    assert.equal(cancelRes.terminated, true);
+    const afterCancelStatus = await getAntigravityStatus(agConfig);
+    assert.equal(afterCancelStatus.cliLoginPending, false);
+
+    // 3. Logout re-probes `agy models`: if still authenticated, MUST return ok: false, stillAuthenticated: true!
+    resetAntigravityVerificationCacheForTests();
+    fs.writeFileSync(modeFile, "still_authed_after_logout", "utf8");
+    const logoutRes = await logoutAntigravitySession(agConfig);
+    assert.equal(logoutRes.ok, false, "Logout must NOT claim success while agy remains authenticated");
+    assert.equal(logoutRes.stillAuthenticated, true);
+    assert.match(logoutRes.detail, /\/logout|still reports an authenticated/i);
+  } finally {
+    await cancelAgyCliLoginFlow();
+    if (prevAgyBin === undefined) delete process.env.AI_VAPT_AGY_BIN;
+    else process.env.AI_VAPT_AGY_BIN = prevAgyBin;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    resetAntigravityVerificationCacheForTests();
+  }
+});
+
+test("AI-VAPT 3.0 Final Blocker 3: Assistant durable WAL journal recovers multi-file apply after abrupt mid-commit crash", () => {
+  const scratchDir = path.join(process.cwd(), "tmp_wal_crash_test_" + Date.now());
+  const fileA = path.join(scratchDir, "a.txt");
+  const fileB = path.join(scratchDir, "b.txt");
+  const relA = path.relative(process.cwd(), fileA);
+  const relB = path.relative(process.cwd(), fileB);
+  const journalPath = path.join(process.cwd(), ".ai_vapt_state", "assistant_tx_journal.json");
+
+  let changeId: string | undefined;
+  try {
+    fs.mkdirSync(scratchDir, { recursive: true });
+    fs.writeFileSync(fileA, "ORIGINAL-A\n", "utf8");
+    fs.writeFileSync(fileB, "ORIGINAL-B\n", "utf8");
+
+    const prop = proposeAssistantFileChange({
+      sessionId: "asess-wal-test",
+      filePath: relA,
+      rationale: "Atomic multi-file crash recovery test",
+      proposedContent: "UPDATED-A\n",
+      files: [
+        { filePath: relA, proposedContent: "UPDATED-A\n" },
+        { filePath: relB, proposedContent: "UPDATED-B\n" },
+      ],
+    });
+    assert.equal(prop.ok, true);
+    if (!prop.ok) return;
+    changeId = prop.change.id;
+
+    // Simulate hard process crash right after fileA is renamed and BEFORE fileB is renamed
+    const crashed = approveAndApplyAssistantChange(changeId, "CrashTest", {
+      simulateCrashAfterIndexForTest: 0,
+    });
+    assert.equal(crashed.ok, false);
+    if (!crashed.ok) {
+      assert.equal(crashed.crashSimulated, true);
+    }
+    // Verify torn disk state + durable WAL journal exists
+    assert.equal(fs.readFileSync(fileA, "utf8"), "UPDATED-A\n");
+    assert.equal(fs.readFileSync(fileB, "utf8"), "ORIGINAL-B\n");
+    assert.equal(fs.existsSync(journalPath), true, "Durable WAL journal must exist on disk after crash");
+
+    // Simulate server restart: startup recovery restores exact pre-transaction contents and cleans up journal/temps
+    const recovery = recoverIncompleteAssistantTransactionsOnStartup();
+    assert.equal(recovery.recovered, true);
+    assert.equal(recovery.changeId, changeId);
+    assert.equal(recovery.filesRestored, 2);
+    assert.equal(recovery.errors.length, 0);
+    assert.equal(fs.readFileSync(fileA, "utf8"), "ORIGINAL-A\n", "fileA must be restored to exact pre-crash bytes");
+    assert.equal(fs.readFileSync(fileB, "utf8"), "ORIGINAL-B\n", "fileB must remain intact");
+    assert.equal(fs.existsSync(journalPath), false, "WAL journal must be deleted after clean startup recovery");
+
+    // Verify no leftover .assistant.tmp files remain
+    const leftovers = fs.readdirSync(scratchDir).filter((f) => f.includes(".tmp"));
+    assert.equal(leftovers.length, 0, "Leftover temp files must be cleaned during WAL recovery");
+
+    const recoveredChange = loadState().assistantPendingChanges.find((c) => c.id === changeId);
+    assert.equal(recoveredChange?.rollbackRecovered, true);
+    assert.equal(recoveredChange?.status, "pending_approval");
+  } finally {
+    if (changeId) {
+      const st = loadState();
+      st.assistantPendingChanges = st.assistantPendingChanges.filter((c) => c.id !== changeId);
+      saveState(st);
+    }
+    fs.rmSync(scratchDir, { recursive: true, force: true });
+    if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+  }
+});
+
+test("AI-VAPT 3.0 Final Blocker 4: Active AI Security job cancellation & engagement revocation await real worker settlement", async () => {
+  const state = loadState();
+  const runIdOk = `run-aisec-settle-ok-${Date.now()}`;
+  const runIdStuck = `run-aisec-settle-stuck-${Date.now()}`;
+  const engId = "default-local";
+
+  const makeLiveAiRun = (id: string): AssessmentRun => ({
+    id,
+    projectName: `AI Security Test ${id}`,
+    domain: "ai_security",
+    executionKind: "lab_fixture_evaluation",
+    isLabFixture: false,
+    dynamicVerificationStatus: "not_applicable",
+    engagementId: engId,
+    targetSummary: "http://127.0.0.1:3000/api/v2/ai-security/lab-target/v1/chat/completions",
+    status: "running",
+    createdAt: new Date().toISOString(),
+    durationMs: 0,
+    filesAnalyzed: 0,
+    bytesAnalyzed: 0,
+    gap2PivotThreshold: 2,
+    gap2Trace: [],
+    findings: [],
+    sbomComponents: [],
+    binarySummaries: [],
+    untestedCategories: [],
+    limitations: [],
+    summaryCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+    confidentialityRedactions: 0,
+    telemetry: createEmptyTelemetry("AI Security Behavioral Evaluator"),
+  });
+
+  try {
+    // Case A: Active AI security worker responds to abort signal and settles cleanly
+    const ctrlOk = new AbortController();
+    let workerSettled = false;
+    ctrlOk.signal.addEventListener("abort", () => {
+      setTimeout(() => {
+        workerSettled = true;
+        unregisterActiveJob(runIdOk);
+      }, 60);
+    });
+    state.runs.unshift(makeLiveAiRun(runIdOk));
+    saveState(state);
+    registerActiveJob(runIdOk, ctrlOk, { engagementId: engId });
+
+    const revRes = await cancelRunsForEngagement(engId, "Test engagement revocation", {
+      settlementTimeoutMs: 1000,
+    });
+    assert.equal(workerSettled, true, "cancelRunsForEngagement must await real local worker settlement");
+    assert.ok(revRes.cancelledRunIds.includes(runIdOk));
+    assert.equal(revRes.failedCancellationRunIds.length, 0);
+    assert.equal(loadState().runs.find((r) => r.id === runIdOk)?.status, "cancelled");
+
+    // Case B: Stubborn worker ignores abort signal -> cancelAssessmentRun MUST NOT falsely report cancelled!
+    const ctrlStuck = new AbortController();
+    state.runs.unshift(makeLiveAiRun(runIdStuck));
+    saveState(state);
+    registerActiveJob(runIdStuck, ctrlStuck, { engagementId: engId });
+
+    const stuckRes = await cancelAssessmentRun(runIdStuck, { settlementTimeoutMs: 120 });
+    assert.equal(stuckRes.ok, false, "Unresponsive worker must NOT be falsely reported as cancelled");
+    assert.equal(stuckRes.terminationFailed, true);
+    assert.equal(stuckRes.status, "cancellation_failed");
+    assert.equal(loadState().runs.find((r) => r.id === runIdStuck)?.status, "running");
+  } finally {
+    unregisterActiveJob(runIdOk);
+    unregisterActiveJob(runIdStuck);
+    const st = loadState();
+    st.runs = st.runs.filter((r) => r.id !== runIdOk && r.id !== runIdStuck);
+    saveState(st);
+  }
+});
+
+test("AI-VAPT 3.0 Final Blocker 5: ModelScan symlink confinement & controlled direct execution/failure/cancellation for all 4 AI security tools", async () => {
+  const scratchDir = path.join(process.cwd(), "tmp_aisec_tools_test_" + Date.now());
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-vapt-fake-tools-"));
+  const safeArtifact = path.join(scratchDir, "sample_model.pkl");
+  const escapeSymlink = path.join(scratchDir, "escape_etc_passwd.pkl");
+  const envSymlink = path.join(scratchDir, "escape_state.json");
+
+  const prevBins = {
+    modelscan: process.env.AI_VAPT_MODELSCAN_BIN,
+    garak: process.env.AI_VAPT_GARAK_BIN,
+    pyrit: process.env.AI_VAPT_PYRIT_PYTHON,
+    promptfoo: process.env.AI_VAPT_PROMPTFOO_BIN,
+    secret: process.env.OPENAI_API_KEY,
+  };
+
+  try {
+    fs.mkdirSync(scratchDir, { recursive: true });
+    fs.writeFileSync(safeArtifact, "SAFE_PICKLE_STUB", "utf8");
+    fs.symlinkSync("/etc/passwd", escapeSymlink);
+    fs.symlinkSync(path.join(process.cwd(), ".ai_vapt_state", "platform_state.json"), envSymlink);
+
+    // 1. Symlink escape outside workspace MUST be blocked by canonical realpath confinement
+    const symBlocked = await executeAiSecurityToolDirect({
+      toolId: "modelscan",
+      artifactPath: path.relative(process.cwd(), escapeSymlink),
+      isControlledLocalLab: true,
+    });
+    assert.equal(symBlocked.ok, false);
+    assert.equal(symBlocked.status, "policy_blocked");
+    assert.match(symBlocked.detail, /symlink confinement blocked/i);
+
+    // 2. Symlink to sensitive .ai_vapt_state file MUST be blocked
+    const stateBlocked = await executeAiSecurityToolDirect({
+      toolId: "modelscan",
+      artifactPath: path.relative(process.cwd(), envSymlink),
+      isControlledLocalLab: true,
+    });
+    assert.equal(stateBlocked.ok, false);
+    assert.equal(stateBlocked.status, "policy_blocked");
+    assert.match(stateBlocked.detail, /sensitive/i);
+
+    // 3. Controlled fake executables verify real completed, failed, and cancelled paths + secret env stripping
+    const writeStub = (name: string, body: string) => {
+      const p = path.join(binDir, name);
+      fs.writeFileSync(p, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 });
+      return p;
+    };
+
+    process.env.OPENAI_API_KEY = "sk-must-not-leak-to-tools";
+    process.env.AI_VAPT_MODELSCAN_BIN = writeStub(
+      "modelscan",
+      `const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("modelscan 0.8.1"); process.exit(0); }
+if (process.env.OPENAI_API_KEY) { console.error("SECRET_LEAKED"); process.exit(9); }
+console.log(JSON.stringify({ summary: { total_issues: 0 }, scanned: args }));`
+    );
+    const msOk = await executeAiSecurityToolDirect({
+      toolId: "modelscan",
+      artifactPath: path.relative(process.cwd(), safeArtifact),
+      isControlledLocalLab: true,
+    });
+    assert.equal(msOk.ok, true);
+    assert.equal(msOk.status, "completed");
+    assert.match(msOk.stdoutExcerpt || "", /total_issues/);
+
+    // Failure handling (garak exits 2)
+    process.env.AI_VAPT_GARAK_BIN = writeStub(
+      "garak",
+      `const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("garak 0.10.0"); process.exit(0); }
+console.error("simulated probe failure"); process.exit(2);`
+    );
+    const garakFail = await executeAiSecurityToolDirect({
+      toolId: "garak",
+      targetUrl: "http://127.0.0.1:3000/api/v2/ai-security/lab-target/v1/chat/completions",
+      isControlledLocalLab: true,
+    });
+    assert.equal(garakFail.ok, false);
+    assert.equal(garakFail.status, "failed");
+    assert.equal(garakFail.exitCode, 2);
+
+    // Cancellation handling (promptfoo sleeps until AbortSignal fires)
+    process.env.AI_VAPT_PROMPTFOO_BIN = writeStub(
+      "promptfoo",
+      `const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("promptfoo 0.105.0"); process.exit(0); }
+setTimeout(() => console.log("done"), 30000);`
+    );
+    const cancelCtrl = new AbortController();
+    setTimeout(() => cancelCtrl.abort(), 150);
+    const pfCancelled = await executeAiSecurityToolDirect({
+      toolId: "promptfoo",
+      targetUrl: "http://127.0.0.1:3000/api/v2/ai-security/lab-target/v1/chat/completions",
+      isControlledLocalLab: true,
+      signal: cancelCtrl.signal,
+    });
+    assert.equal(pfCancelled.ok, false);
+    assert.equal(pfCancelled.status, "cancelled");
+
+    // PyRIT completed path via controlled python stub
+    process.env.AI_VAPT_PYRIT_PYTHON = writeStub(
+      "pyrit_py",
+      `const args = process.argv.slice(2);
+if (args.some(a => a.includes("import pyrit; print"))) { console.log("0.6.0"); process.exit(0); }
+console.log(JSON.stringify({ pyrit_version: "0.6.0", http_status: 200 }));`
+    );
+    const pyritOk = await executeAiSecurityToolDirect({
+      toolId: "pyrit",
+      targetUrl: "http://127.0.0.1:3000/api/v2/ai-security/lab-target/v1/chat/completions",
+      isControlledLocalLab: true,
+    });
+    assert.equal(pyritOk.ok, true);
+    assert.equal(pyritOk.status, "completed");
+    assert.match(pyritOk.stdoutExcerpt || "", /pyrit_version/);
+  } finally {
+    if (prevBins.modelscan === undefined) delete process.env.AI_VAPT_MODELSCAN_BIN;
+    else process.env.AI_VAPT_MODELSCAN_BIN = prevBins.modelscan;
+    if (prevBins.garak === undefined) delete process.env.AI_VAPT_GARAK_BIN;
+    else process.env.AI_VAPT_GARAK_BIN = prevBins.garak;
+    if (prevBins.pyrit === undefined) delete process.env.AI_VAPT_PYRIT_PYTHON;
+    else process.env.AI_VAPT_PYRIT_PYTHON = prevBins.pyrit;
+    if (prevBins.promptfoo === undefined) delete process.env.AI_VAPT_PROMPTFOO_BIN;
+    else process.env.AI_VAPT_PROMPTFOO_BIN = prevBins.promptfoo;
+    if (prevBins.secret === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevBins.secret;
+    fs.rmSync(scratchDir, { recursive: true, force: true });
+    fs.rmSync(binDir, { recursive: true, force: true });
+  }
+});
+
+test("AI-VAPT 3.0 Final Blocker 6: genuine complete uv.lock exists alongside 95-package requirements.lock", () => {
+  const uvLockPath = path.join(process.cwd(), "uv.lock");
+  assert.equal(fs.existsSync(uvLockPath), true, "Genuine uv.lock must exist at repository root");
+  const uvLock = fs.readFileSync(uvLockPath, "utf8");
+  assert.match(uvLock, /^version = 1/m, "uv.lock must declare uv lockfile version = 1");
+  assert.match(uvLock, /\[\[package\]\]/, "uv.lock must contain resolved [[package]] tables");
+  assert.match(uvLock, /name = "strix-agent"/, "uv.lock must include the local strix-agent package");
+  const pkgCount = (uvLock.match(/^\[\[package\]\]$/gm) || []).length;
+  assert.ok(pkgCount >= 80, `Expected genuine complete uv.lock (>=80 packages), found ${pkgCount}`);
+});
+
+
+
+
+
+
+
 
 test("AI-VAPT 3.0 Priority 2: Assistant multi-step agentic tool loop, real SSE token streaming, mid-stream abort, and approval-gated operations", async () => {
   let requestCount = 0;

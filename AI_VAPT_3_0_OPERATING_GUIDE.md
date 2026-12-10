@@ -37,7 +37,7 @@ bash ai-vapt.sh start
 
 ## 3. Google Antigravity Integration (Google Auth First & Gemini 4 Hydrogen)
 
-Google Antigravity operates as a **Google-Authenticated Agent Runtime** (`providerKind: "agent_runtime"`). Manual Gemini API keys are intentionally excluded from the Antigravity configuration.
+Google Antigravity operates as a **Google-Authenticated Agent Runtime** (`providerKind: "agent_runtime"`). Manual Gemini API keys are intentionally excluded from the Antigravity configuration. Production `agy` subprocesses require a genuine OS filesystem sandbox (Linux bubblewrap/`bwrap` or an equivalent configured through `AI_VAPT_AGY_SANDBOX_BIN`); the application refuses live CLI execution if no sandbox is available.
 
 ### 3.1 Supported Official Authentication Channels (`https://antigravity.google/docs/`)
 1. **Official Antigravity CLI (`agy`) with Google Account**:
@@ -45,7 +45,7 @@ Google Antigravity operates as a **Google-Authenticated Agent Runtime** (`provid
    agy          # Sign in interactively via your Google Account
    agy models   # Verify active Google Account access & live available models
    ```
-   When `agy` is authenticated on the host, AI-VAPT discovers live models via `agy models` and streams headless agent turns via `agy -p <prompt> --output-format stream-json --model <model> --effort <low|medium|high|max> [--add-dir <workspace>]` using safe `execFile`/`spawn` (no shell interpolation) with `AbortController` cancellation support.
+   When `agy` is authenticated on the host, AI-VAPT discovers live models via `agy models` and streams headless agent turns via `agy -p <prompt> --output-format stream-json --model <model> --effort <low|medium|high|xhigh> [--add-dir <workspace>]` through the OS sandbox using safe `execFile`/`spawn` (no shell interpolation) with `AbortController` cancellation support. The console can start official sign-in, display delayed authorization URLs, poll completion, cancel the process, and verify logout.
 2. **Headless Google Cloud ADC (`AGY_ADC_AUTH=1` / Vertex AI)**:
    ```bash
    gcloud auth application-default login

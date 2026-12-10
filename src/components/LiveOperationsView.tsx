@@ -60,6 +60,14 @@ const DYNAMIC_STATUS_LABELS: Record<AssessmentRun["dynamicVerificationStatus"], 
     label: "Partial Dynamic Evaluation (Incomplete)",
     style: "text-amber-600 dark:text-amber-400",
   },
+  partially_verified_dynamic: {
+    label: "Partial Dynamic Evaluation (Incomplete)",
+    style: "text-amber-600 dark:text-amber-400",
+  },
+  cancelled_dynamic: {
+    label: "Dynamic Evaluation Cancelled",
+    style: "text-red-600 dark:text-red-400",
+  },
   not_applicable: {
     label: "Static / Multi-Domain Scope",
     style: "text-slate-500 dark:text-slate-400",

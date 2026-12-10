@@ -55,6 +55,7 @@ import {
   captureResourceUsage,
   getActiveJob,
   getActiveRunCount,
+  listActiveJobsForEngagement,
   loadState,
   MAX_CONCURRENT_RUNS,
   publishRunStreamEvent,
@@ -63,6 +64,7 @@ import {
   saveState,
   scheduleSaveState,
   unregisterActiveJob,
+  waitForActiveJobSettlement,
 } from "./store.ts";
 import { getProviderCredentialWithSource } from "./engines/credentialVault.ts";
 
@@ -870,7 +872,7 @@ export async function startAssessmentAsync(
   saveState(state);
 
   const abortController = new AbortController();
-  registerActiveJob(runId, abortController);
+  registerActiveJob(runId, abortController, { engagementId: run.engagementId });
 
   const completion = (async (): Promise<AssessmentRun> => {
     const { emit, upsertWorker, recordTool } = createRunRecorder(run);
@@ -1748,7 +1750,10 @@ export async function startAssessmentAsync(
   return { run, completion };
 }
 
-export async function cancelAssessmentRun(runId: string): Promise<{
+export async function cancelAssessmentRun(
+  runId: string,
+  options?: { settlementTimeoutMs?: number }
+): Promise<{
   ok: boolean;
   status?: string;
   error?: string;
@@ -1756,12 +1761,12 @@ export async function cancelAssessmentRun(runId: string): Promise<{
 }> {
   const state = loadState();
   const run = state.runs.find((r) => r.id === runId);
-  if (!run) {
+  const job = getActiveJob(runId);
+  if (!run && !job) {
     return { ok: false, error: "Assessment run not found." };
   }
-  const job = getActiveJob(runId);
-  const externalRunId = job?.externalStrixRunId || run.telemetry?.strixExternalRunId;
-  if (!job && run.status !== "running" && run.status !== "queued") {
+  const externalRunId = job?.externalStrixRunId || run?.telemetry?.strixExternalRunId;
+  if (!job && run && run.status !== "running" && run.status !== "queued") {
     return { ok: false, error: `Assessment run "${runId}" is already in "${run.status}" state and cannot be stopped.` };
   }
   if (externalRunId) {
@@ -1770,10 +1775,12 @@ export async function cancelAssessmentRun(runId: string): Promise<{
       const errMsg =
         stopRes.error ||
         `Failed to terminate remote Python Strix worker for external run "${externalRunId}".`;
-      run.telemetry.errors.push(errMsg);
-      const { emit } = createRunRecorder(run);
-      emit("error", `Cancellation failed: ${errMsg}`, "Cancellation Control");
-      saveState(state);
+      if (run) {
+        run.telemetry.errors.push(errMsg);
+        const { emit } = createRunRecorder(run);
+        emit("error", `Cancellation failed: ${errMsg}`, "Cancellation Control");
+        saveState(state);
+      }
       return {
         ok: false,
         status: "cancellation_failed",
@@ -1784,16 +1791,44 @@ export async function cancelAssessmentRun(runId: string): Promise<{
   }
   if (job) {
     job.controller.abort();
-    return { ok: true, status: "cancelling" };
+    const settled = await waitForActiveJobSettlement(runId, options?.settlementTimeoutMs ?? 5000);
+    if (!settled) {
+      const errMsg = `Local worker for run "${runId}" did not settle within ${options?.settlementTimeoutMs ?? 5000}ms after abort signal; refusing to falsely report cancelled.`;
+      if (run) {
+        run.telemetry.errors.push(errMsg);
+        run.telemetry.terminationReason = "local_worker_settlement_timeout";
+        const { emit } = createRunRecorder(run);
+        emit("error", errMsg, "Cancellation Control");
+        saveState(state);
+      }
+      return {
+        ok: false,
+        status: "cancellation_failed",
+        terminationFailed: true,
+        error: errMsg,
+      };
+    }
+    if (run && run.status !== "cancelled") {
+      const now = new Date().toISOString();
+      run.status = "cancelled";
+      run.completedAt = run.completedAt || now;
+      run.telemetry.resumable = true;
+      run.telemetry.currentStage = "Cancelled by Operator";
+      run.telemetry.activeWorkerCount = 0;
+      saveState(state);
+    }
+    return { ok: true, status: "cancelled" };
   }
   // External run without local in-memory job handle, confirmed stopped at gateway
-  const now = new Date().toISOString();
-  run.status = "cancelled";
-  run.completedAt = now;
-  run.telemetry.resumable = true;
-  run.telemetry.currentStage = "Cancelled by Operator";
-  run.telemetry.activeWorkerCount = 0;
-  saveState(state);
+  if (run) {
+    const now = new Date().toISOString();
+    run.status = "cancelled";
+    run.completedAt = now;
+    run.telemetry.resumable = true;
+    run.telemetry.currentStage = "Cancelled by Operator";
+    run.telemetry.activeWorkerCount = 0;
+    saveState(state);
+  }
   return { ok: true, status: "cancelled" };
 }
 
@@ -1804,66 +1839,95 @@ export interface EngagementCancellationResult {
 
 /**
  * Immediately terminates all queued or running assessments bound to a revoked,
- * archived, or scope-reduced engagement (both local workers and bridged Python Strix runs).
- * Never falsely marks a run cancelled when remote worker termination fails.
+ * archived, or scope-reduced engagement (both local workers — including AI Security
+ * evaluations — and bridged Python Strix runs). Awaits worker settlement before
+ * reporting cancelled and never falsely marks a run cancelled when termination fails.
  */
 export async function cancelRunsForEngagement(
   engagementId: string,
-  reason: string
+  reason: string,
+  options?: { settlementTimeoutMs?: number }
 ): Promise<EngagementCancellationResult> {
   const state = loadState();
   const cancelledRunIds: string[] = [];
   const failedCancellationRunIds: Array<{ runId: string; error: string }> = [];
   const now = new Date().toISOString();
   let stateDirty = false;
+  const settlementTimeoutMs = options?.settlementTimeoutMs ?? 5000;
 
+  // Include both persisted running/queued runs AND any active job registered under this engagementId
+  const candidateRunIds = new Set<string>();
   for (const run of state.runs) {
-    if (run.engagementId !== engagementId) continue;
-    if (run.status !== "running" && run.status !== "queued") continue;
+    if (run.engagementId === engagementId && (run.status === "running" || run.status === "queued")) {
+      candidateRunIds.add(run.id);
+    }
+  }
+  for (const job of listActiveJobsForEngagement(engagementId)) {
+    candidateRunIds.add(job.runId);
+  }
 
-    const job = getActiveJob(run.id);
-    const externalRunId = job?.externalStrixRunId || run.telemetry?.strixExternalRunId;
+  for (const runId of candidateRunIds) {
+    const run = state.runs.find((r) => r.id === runId);
+    const job = getActiveJob(runId);
+    const externalRunId = job?.externalStrixRunId || run?.telemetry?.strixExternalRunId;
     if (externalRunId) {
       const stopRes = await stopStrixGatewayRun(externalRunId);
       if (!stopRes.ok) {
         const errMsg =
           stopRes.error ||
           `Failed to terminate Python Strix worker for external run "${externalRunId}".`;
-        run.telemetry.errors.push(errMsg);
-        run.telemetry.terminationReason = `worker_termination_failed: ${errMsg}`;
-        const { emit } = createRunRecorder(run);
-        emit(
-          "error",
-          `Authorization enforcement failed to terminate remote worker for run "${run.id}": ${errMsg}`,
-          "Scope Enforcement"
-        );
-        failedCancellationRunIds.push({ runId: run.id, error: errMsg });
-        stateDirty = true;
+        if (run) {
+          run.telemetry.errors.push(errMsg);
+          run.telemetry.terminationReason = `worker_termination_failed: ${errMsg}`;
+          const { emit } = createRunRecorder(run);
+          emit(
+            "error",
+            `Authorization enforcement failed to terminate remote worker for run "${runId}": ${errMsg}`,
+            "Scope Enforcement"
+          );
+          stateDirty = true;
+        }
+        failedCancellationRunIds.push({ runId, error: errMsg });
         continue;
       }
     }
 
     if (job) {
       job.controller.abort();
-    }
-
-    run.status = "cancelled";
-    run.completedAt = now;
-    run.telemetry.resumable = false;
-    run.telemetry.terminationReason = `scope_enforced: ${reason}`;
-    run.telemetry.currentStage = "Cancelled (Authorization Revoked / Scope Reduced)";
-    run.telemetry.activeWorkerCount = 0;
-    for (const w of run.telemetry.workers) {
-      if (w.status === "running") {
-        w.status = "cancelled";
-        w.currentTask = reason;
-        w.completedAt = now;
+      const settled = await waitForActiveJobSettlement(runId, settlementTimeoutMs);
+      if (!settled) {
+        const errMsg = `Local worker for run "${runId}" failed to settle within ${settlementTimeoutMs}ms during authorization enforcement (${reason}).`;
+        if (run) {
+          run.telemetry.errors.push(errMsg);
+          run.telemetry.terminationReason = `worker_termination_failed: ${errMsg}`;
+          const { emit } = createRunRecorder(run);
+          emit("error", errMsg, "Scope Enforcement");
+          stateDirty = true;
+        }
+        failedCancellationRunIds.push({ runId, error: errMsg });
+        continue;
       }
     }
-    const { emit } = createRunRecorder(run);
-    emit("run_stopped", `Immediate authorization enforcement: ${reason}`, "Scope Enforcement");
-    cancelledRunIds.push(run.id);
-    stateDirty = true;
+
+    if (run) {
+      run.status = "cancelled";
+      run.completedAt = run.completedAt || now;
+      run.telemetry.resumable = false;
+      run.telemetry.terminationReason = `scope_enforced: ${reason}`;
+      run.telemetry.currentStage = "Cancelled (Authorization Revoked / Scope Reduced)";
+      run.telemetry.activeWorkerCount = 0;
+      for (const w of run.telemetry.workers) {
+        if (w.status === "running") {
+          w.status = "cancelled";
+          w.currentTask = reason;
+          w.completedAt = now;
+        }
+      }
+      const { emit } = createRunRecorder(run);
+      emit("run_stopped", `Immediate authorization enforcement: ${reason}`, "Scope Enforcement");
+      stateDirty = true;
+    }
+    cancelledRunIds.push(runId);
   }
 
   if (stateDirty) {
@@ -1875,7 +1939,7 @@ export async function cancelRunsForEngagement(
 function attachBackgroundStrixPoller(run: AssessmentRun, externalRunId: string): void {
   if (getActiveJob(run.id)) return;
   const abortController = new AbortController();
-  registerActiveJob(run.id, abortController);
+  registerActiveJob(run.id, abortController, { engagementId: run.engagementId });
   attachExternalStrixRunId(run.id, externalRunId);
 
   const { emit, upsertWorker } = createRunRecorder(run);

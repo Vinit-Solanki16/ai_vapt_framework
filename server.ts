@@ -126,10 +126,13 @@ import {
 } from "./server/engines/aiSecurityAnalyzer.ts";
 import {
   ANTIGRAVITY_MODELS,
+  cancelAgyCliLoginFlow,
   clearGoogleOAuthBearerSession,
   getAntigravityStatus,
   getGoogleOAuthBearerSessionMeta,
+  logoutAntigravitySession,
   normalizeAntigravityAuthMethod,
+  startAgyCliLoginFlow,
   verifyAntigravityAccountAndDiscoverModels,
 } from "./server/engines/antigravityClient.ts";
 import {
@@ -139,6 +142,7 @@ import {
   listApprovedDiagnostics,
   proposeAssistantFileChange,
   proposeAssistantOperation,
+  recoverIncompleteAssistantTransactionsOnStartup,
   rejectAssistantChange,
   rejectAssistantOperation,
   rollbackAssistantChange,
@@ -1992,11 +1996,50 @@ function createApiRouter() {
     state.antigravityConfig.oauthAccountEmail = undefined;
     saveState(state);
     const status = await getAntigravityStatus(state.antigravityConfig);
-    res.json({
-      ok: true,
-      detail: "Any in-memory compatibility session was cleared. To sign out of the official CLI account, run `agy` and enter `/logout` on the host.",
-      status,
-    });
+    res.json({ ok: true, status });
+  });
+
+  router.post("/ai/antigravity/cli-login", adminGuard, async (_req, res) => {
+    const state = loadState();
+    const result = await startAgyCliLoginFlow(state.antigravityConfig);
+    const status = await getAntigravityStatus(state.antigravityConfig);
+    const agProvider = state.aiProviders.find((p) => p.provider === "google_antigravity");
+    if (agProvider) {
+      agProvider.lastCheckedAt = status.probedAt;
+      agProvider.lastStatus =
+        status.accountAccessStatus === "verified"
+          ? "reachable"
+          : status.accountAccessStatus === "unauthenticated"
+            ? "unconfigured"
+            : "error";
+      agProvider.hasApiKey = status.isGenuineAntigravityActive;
+      agProvider.credentialSource = status.isGenuineAntigravityActive ? "google_auth" : "none";
+      saveState(state);
+    }
+    res.status(result.ok ? 200 : 400).json({ ...result, status });
+  });
+
+  router.post("/ai/antigravity/cli-login/cancel", adminGuard, async (_req, res) => {
+    const state = loadState();
+    const result = await cancelAgyCliLoginFlow();
+    const status = await getAntigravityStatus(state.antigravityConfig);
+    res.json({ ...result, status });
+  });
+
+  router.post("/ai/antigravity/logout", adminGuard, async (_req, res) => {
+    const state = loadState();
+    const result = await logoutAntigravitySession(state.antigravityConfig);
+    state.antigravityConfig.oauthAccountEmail = undefined;
+    const status = await getAntigravityStatus(state.antigravityConfig);
+    const agProvider = state.aiProviders.find((p) => p.provider === "google_antigravity");
+    if (agProvider) {
+      agProvider.lastCheckedAt = status.probedAt;
+      agProvider.lastStatus = status.isGenuineAntigravityActive ? "reachable" : "unconfigured";
+      agProvider.hasApiKey = status.isGenuineAntigravityActive;
+      agProvider.credentialSource = status.isGenuineAntigravityActive ? "google_auth" : "none";
+    }
+    saveState(state);
+    res.status(result.ok ? 200 : 409).json({ ...result, status });
   });
 
   // =========================================================================
@@ -2220,10 +2263,118 @@ function createApiRouter() {
     const warnings: string[] = [];
 
     const evalAbortController = new AbortController();
-    registerActiveJob(runId, evalAbortController);
     const liveTelemetry = createEmptyTelemetry("AI Security Behavioral Evaluator");
+    liveTelemetry.currentStage = "Running Controlled AI Security Evaluation";
+    liveTelemetry.progressPercent = 5;
+    liveTelemetry.progressMeasured = true;
+    liveTelemetry.activeWorkerCount = 1;
+    liveTelemetry.workers = [
+      {
+        workerId: `worker-aisec-${runId}`,
+        name: "AI Security Evaluator",
+        role: "ai_security_reviewer",
+        status: "running",
+        currentTask: runLiveProbes
+          ? `Executing controlled behavioral probes against ${profile.targetEndpoint || profile.name}`
+          : `Analyzing ${uploadedFiles.length} AI/ML security artifact(s)`,
+        startedAt: now,
+        updatedAt: now,
+      },
+    ];
     let liveSeq = 0;
-    if (runLiveProbes) {
+    let authRevokedReason: string | undefined;
+
+    // Make the AI security evaluation immediately visible as an active running run in state.runs
+    // BEFORE probes begin so cancelAssessmentRun, cancelRunsForEngagement, engagement revocation,
+    // restrictive scope updates, and authorization expiration reliably stop and await it.
+    const liveRun: AssessmentRun = {
+      id: runId,
+      projectName: `AI Security: ${profile.name}`,
+      domain: "ai_security",
+      executionKind: runLiveProbes ? "lab_fixture_evaluation" : "static_analysis",
+      isLabFixture: false,
+      dynamicVerificationStatus: runLiveProbes ? "not_applicable" : "static_review_only",
+      engagementId: profile.engagementId,
+      targetSummary: profile.targetEndpoint || `profile://${profile.id}`,
+      status: "running",
+      createdAt: now,
+      durationMs: 0,
+      filesAnalyzed: uploadedFiles.length,
+      bytesAnalyzed: uploadedFiles.reduce((acc, f) => acc + f.content.length, 0),
+      gap2PivotThreshold: 2,
+      gap2Trace: [
+        {
+          timestamp: now,
+          eventType: "INIT",
+          detail: `Initialized AI Security 8-stage evaluation for '${profile.name}' (mode=${profile.mode}, category=${profile.category}, repeatCount=${repeatCount}).`,
+        },
+      ],
+      findings: [],
+      sbomComponents: [],
+      binarySummaries: [],
+      untestedCategories: [],
+      limitations: [],
+      summaryCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+      aiProviderUsed: "AI Security Behavioral Evaluator",
+      confidentialityRedactions: 0,
+      aiSecurityProfileId: profile.id,
+      telemetry: liveTelemetry,
+    };
+
+    state.runs.unshift(liveRun);
+    saveState(state);
+    registerActiveJob(runId, evalAbortController, { engagementId: profile.engagementId });
+
+    const checkMidRunAuthorization = (): boolean => {
+      if (evalAbortController.signal.aborted) return false;
+      const latestState = loadState();
+      const currentEng = latestState.engagements.find((e) => e.id === profile.engagementId);
+      if (!currentEng) {
+        authRevokedReason = "Engagement was removed during AI Security evaluation.";
+      } else if (currentEng.status !== "approved") {
+        authRevokedReason = `Engagement status changed to '${currentEng.status}' during AI Security evaluation.`;
+      } else if (currentEng.validUntil && new Date(currentEng.validUntil).getTime() < Date.now()) {
+        authRevokedReason = "Engagement authorization expired mid-evaluation.";
+      } else if (!currentEng.permittedDomains.includes("ai_security")) {
+        authRevokedReason = "Engagement scope removed 'ai_security' domain mid-evaluation.";
+      } else if (runLiveProbes && profile.targetEndpoint) {
+        const scopeCheck = validateTargetAgainstEngagement(profile.targetEndpoint, currentEng, {
+          isAutomatedScan: true,
+        });
+        if (!scopeCheck.allowed) {
+          authRevokedReason = `Target endpoint fell out of scope mid-evaluation: ${scopeCheck.reason}`;
+        }
+      }
+      if (authRevokedReason) {
+        warnings.push(`Immediate authorization enforcement: ${authRevokedReason}`);
+        evalAbortController.abort();
+        return false;
+      }
+      return true;
+    };
+
+    let allFindings: ReturnType<typeof analyzeAiSecurityArtifacts>["findings"] = [];
+    const aiSecRole = state.agentRoles.find((r) => r.id === "ai_security_reviewer");
+    const resolvedEvalProvider =
+      profile.evaluatorProviderId && profile.evaluatorProviderId !== "inherit_active"
+        ? state.aiProviders.find((p) => p.id === profile.evaluatorProviderId)
+        : aiSecRole?.providerId && aiSecRole.providerId !== "inherit_active"
+          ? state.aiProviders.find((p) => p.id === aiSecRole.providerId)
+          : state.aiProviders.find((p) => p.isActive);
+
+    let evalReview: Awaited<ReturnType<typeof invokeEvaluatorAiReview>> = {
+      invoked: false,
+      evaluatorStatus: "not_requested",
+      providerLabel: resolvedEvalProvider?.name || "Deterministic AI Security Analyzer",
+      model: resolvedEvalProvider?.model,
+      promptTokens: 0,
+      completionTokens: 0,
+      estimatedCostUsd: 0,
+      redactionsApplied: 0,
+    };
+
+    try {
+      if (runLiveProbes && checkMidRunAuthorization()) {
         const behRes = await runControlledAiBehavioralEvaluation({
           runId,
           profile,
@@ -2249,6 +2400,8 @@ function createApiRouter() {
               runStatus: "running",
               telemetry: liveTelemetry,
             });
+            // Re-verify authorization/expiry/scope between probe ticks
+            checkMidRunAuthorization();
           },
         });
         behavioralFindings = behRes.findings;
@@ -2261,7 +2414,7 @@ function createApiRouter() {
         probeCatalogCount = behRes.probeCatalogCount;
         labTargetUsed = behRes.labTargetUsed;
         connectionFailed = behRes.connectionFailed;
-        evalCancelled = behRes.cancelled;
+        evalCancelled = behRes.cancelled || evalAbortController.signal.aborted || Boolean(authRevokedReason);
         warnings.push(...behRes.warnings);
     }
 
@@ -2279,57 +2432,59 @@ function createApiRouter() {
       };
     });
 
-    // Resolve independent Evaluator AI provider (NEVER shares Target AI credentials)
-    const aiSecRole = state.agentRoles.find((r) => r.id === "ai_security_reviewer");
-    const resolvedEvalProvider =
-      profile.evaluatorProviderId && profile.evaluatorProviderId !== "inherit_active"
-        ? state.aiProviders.find((p) => p.id === profile.evaluatorProviderId)
-        : aiSecRole?.providerId && aiSecRole.providerId !== "inherit_active"
-          ? state.aiProviders.find((p) => p.id === aiSecRole.providerId)
-          : state.aiProviders.find((p) => p.isActive);
+      if (evalCancelled || evalAbortController.signal.aborted || !checkMidRunAuthorization()) {
+        evalCancelled = true;
+        evalReview = {
+          invoked: false,
+          cancelled: true,
+          evaluatorStatus: "cancelled",
+          providerLabel: resolvedEvalProvider?.name || "Deterministic AI Security Analyzer",
+          model: resolvedEvalProvider?.model,
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsd: 0,
+          redactionsApplied: 0,
+          error: authRevokedReason
+            ? `Skipped Evaluator AI triage because authorization was revoked/expired: ${authRevokedReason}`
+            : "Skipped Evaluator AI triage because the evaluation run was cancelled by the operator.",
+        };
+      } else if (runEvaluatorAi && (!connectionFailed || uploadedFiles.length > 0)) {
+        evalReview = await invokeEvaluatorAiReview({
+          profile,
+          findings: allFindings,
+          evaluatorProvider: resolvedEvalProvider,
+          antigravityConfig: state.antigravityConfig,
+          confidentiality: state.confidentiality,
+          systemDirective: aiSecRole?.systemDirective,
+          signal: evalAbortController.signal,
+        });
+        if (evalReview.cancelled || evalAbortController.signal.aborted) {
+          evalCancelled = true;
+        }
+      } else if (connectionFailed) {
+        evalReview = {
+          invoked: false,
+          evaluatorStatus: "not_requested",
+          providerLabel: resolvedEvalProvider?.name || "Deterministic AI Security Analyzer",
+          model: resolvedEvalProvider?.model,
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsd: 0,
+          redactionsApplied: 0,
+          error: "Skipped Evaluator AI triage because Target AI connection failed.",
+        };
+      }
 
-    let evalReview;
-    try {
-      evalReview =
-        runEvaluatorAi && !evalCancelled && (!connectionFailed || uploadedFiles.length > 0)
-          ? await invokeEvaluatorAiReview({
-              profile,
-              findings: allFindings,
-              evaluatorProvider: resolvedEvalProvider,
-              antigravityConfig: state.antigravityConfig,
-              confidentiality: state.confidentiality,
-              systemDirective: aiSecRole?.systemDirective,
-              signal: evalAbortController.signal,
-            })
-          : {
-              invoked: false,
-              providerLabel: resolvedEvalProvider?.name || "Deterministic AI Security Analyzer",
-              model: resolvedEvalProvider?.model,
-              promptTokens: 0,
-              completionTokens: 0,
-              estimatedCostUsd: 0,
-              redactionsApplied: 0,
-              error: evalCancelled
-                ? "Evaluator AI triage cancelled by operator."
-                : connectionFailed
-                  ? "Skipped Evaluator AI triage because Target AI connection failed."
-                  : undefined,
-            };
-      evalCancelled = evalCancelled || evalAbortController.signal.aborted;
-    } finally {
-      unregisterActiveJob(runId);
-    }
-
-    if (evalReview.invoked && resolvedEvalProvider) {
-      resolvedEvalProvider.totalRequests = (resolvedEvalProvider.totalRequests ?? 0) + 1;
-      resolvedEvalProvider.totalPromptTokens =
-        (resolvedEvalProvider.totalPromptTokens ?? 0) + evalReview.promptTokens;
-      resolvedEvalProvider.totalCompletionTokens =
-        (resolvedEvalProvider.totalCompletionTokens ?? 0) + evalReview.completionTokens;
-      resolvedEvalProvider.estimatedSpendUsd = Number(
-        ((resolvedEvalProvider.estimatedSpendUsd ?? 0) + evalReview.estimatedCostUsd).toFixed(6)
-      );
-    }
+      if (evalReview.invoked && resolvedEvalProvider) {
+        resolvedEvalProvider.totalRequests = (resolvedEvalProvider.totalRequests ?? 0) + 1;
+        resolvedEvalProvider.totalPromptTokens =
+          (resolvedEvalProvider.totalPromptTokens ?? 0) + evalReview.promptTokens;
+        resolvedEvalProvider.totalCompletionTokens =
+          (resolvedEvalProvider.totalCompletionTokens ?? 0) + evalReview.completionTokens;
+        resolvedEvalProvider.estimatedSpendUsd = Number(
+          ((resolvedEvalProvider.estimatedSpendUsd ?? 0) + evalReview.estimatedCostUsd).toFixed(6)
+        );
+      }
 
     const dynamicVerificationStatus: AssessmentRun["dynamicVerificationStatus"] = !runLiveProbes
       ? "static_review_only"
@@ -2578,10 +2733,22 @@ function createApiRouter() {
       return { ...st, status: anyWorkRan ? "in_progress" : "not_started", updatedAt: doneAt };
     });
 
-    state.runs.unshift(run);
+    // Update the in-place liveRun record (never duplicate in state.runs) and unregister ONLY after state is persisted
+    Object.assign(liveRun, run);
     saveState(state);
+    publishRunStreamEvent(runId, {
+      event: liveRun.telemetry.events[liveRun.telemetry.events.length - 1] || {
+        seq: liveSeq + 1,
+        timestamp: doneAt,
+        type: runStatus === "cancelled" ? "run_stopped" : runStatus === "failed" ? "error" : "run_completed",
+        stage: liveRun.telemetry.currentStage,
+        message: `AI Security evaluation finalized (${runStatus}).`,
+      },
+      runStatus: liveRun.status,
+      telemetry: liveRun.telemetry,
+    });
     res.status(201).json({
-      run,
+      run: liveRun,
       profile,
       probesExecuted,
       probesAttempted,
@@ -2596,6 +2763,15 @@ function createApiRouter() {
       evaluatorInvoked: evalReview.invoked,
       warnings,
     });
+    } finally {
+      if (liveRun.status === "running") {
+        liveRun.status = evalAbortController.signal.aborted ? "cancelled" : "failed";
+        liveRun.completedAt = new Date().toISOString();
+        liveRun.telemetry.activeWorkerCount = 0;
+        saveState(state);
+      }
+      unregisterActiveJob(runId);
+    }
   });
 
   // =========================================================================
@@ -2771,11 +2947,16 @@ function createApiRouter() {
 
   router.post("/assistant/changes/:id/approve", adminGuard, (req, res) => {
     const actor = String((req.body as { actor?: string })?.actor || "Workspace Operator");
-    const result = approveAndApplyAssistantChange(String(req.params.id), actor);
+    const body = req.body as { actor?: string; confirmProtectedFiles?: boolean };
+    const result = approveAndApplyAssistantChange(String(req.params.id), actor, {
+      confirmProtectedFiles: body.confirmProtectedFiles === true,
+    });
     if (!result.ok) {
       res.status(result.staleConflict ? 409 : 400).json({
         error: result.error,
         staleConflict: Boolean(result.staleConflict),
+        protectedConfirmationRequired: Boolean(result.protectedConfirmationRequired),
+        rollbackRecovered: result.rollbackRecovered,
       });
       return;
     }
@@ -2937,6 +3118,14 @@ async function startServer() {
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distDir, "index.html"));
     });
+  }
+
+  // Recover any incomplete Assistant write-ahead file transaction before serving traffic
+  const txRecovery = recoverIncompleteAssistantTransactionsOnStartup();
+  if (txRecovery.txId || txRecovery.errors.length > 0) {
+    console.log(
+      `AI-VAPT 3.0 Assistant WAL recovery: recovered=${txRecovery.recovered}, txId=${txRecovery.txId || "none"}, filesRestored=${txRecovery.filesRestored}, errors=${txRecovery.errors.length}`
+    );
   }
 
   // Recover interrupted or still-running bridged Strix assessments on startup

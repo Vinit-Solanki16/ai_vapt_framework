@@ -6,9 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [3.0.0] — 2026-12-08
+## [3.0.0] — 2026-12-10
 
-### Fixed & Hardened — Final Functional Release (All 6 Independent Audit Defects Resolved)
+### Added & Hardened — AI-VAPT 3.0.0 Final Release
+- **Genuine Google Antigravity Integration & OS/Env Isolation (`server/engines/antigravityClient.ts`, `src/components/AiAndReadinessView.tsx`, `server.ts`):**
+  - Implemented official `agy` CLI execution (`agy -p ... --output-format stream-json --model ... --effort low|medium|high|xhigh`) with nested `step_update` and terminal `result` NDJSON parsing, Gemini 4 Hydrogen default with `low` reasoning and auto-escalation, and live account/model verification.
+  - Completed frontend Google sign-in UX supporting both local browsers and remote GitHub Codespaces (immediate & delayed authorization URL capture, open/copy link, live polling, cancel sign-in, auto-verification on completion, and honest logout re-probing).
+  - Enforced strict minimal environment allowlisting (`buildAgyChildEnv`) so unrelated API keys/secrets are never passed to `agy`, spawned every `agy` subprocess inside an ephemeral `0o700` temp directory cleaned up on exit, and added confirmed POSIX process-group termination.
+- **Deeply Application-Aware AI-VAPT Assistant with Durable WAL Crash Recovery (`server/engines/assistantEngine.ts`, `src/components/AssistantView.tsx`, `server.ts`):**
+  - Delivered multi-step read-only workspace/runtime tools, SSE streaming with cancellation, approval-gated application operations, SHA-256 stale-conflict protection, protected security/research file confirmation, and a durable write-ahead transaction journal (`.ai_vapt_state/assistant_tx_journal.json`) with automatic startup recovery (`recoverIncompleteAssistantTransactionsOnStartup`).
+- **Comprehensive AI & ML Security Assessment & Unified Active-Job Lifecycle (`server/engines/aiSecurityAnalyzer.ts`, `server/engines/externalToolRunner.ts`, `server/store.ts`, `server/orchestrator.ts`, `server.ts`):**
+  - Implemented 12 controlled behavioral probe categories, isolated Target vs. Evaluator AI credentials, 16 defensive report importers (including `modelscan`, `garak`, `pyrit`, `promptfoo`), and canonical `realpathSync` symlink & sensitive-file confinement for `modelscan`.
+  - Unified AI Security evaluations into `state.runs` and `activeJobs` from initiation through finalization with mid-run authorization re-verification and awaited local worker settlement on cancellation, revocation, expiry, or restrictive scope updates.
+- **Reproducible Deployment Lockfiles (`uv.lock`, `requirements.lock`):**
+  - Generated a genuine complete `uv.lock` via `uv lock` (verified with `uv lock --check`) alongside the 95-package pinned `requirements.lock`.
 - **Fail-Closed Engagement Synchronization Before Dispatch & Resume (`server/orchestrator.ts`, `server/engines/strixBridge.ts`):**
   - Blocked `startAssessmentAsync` (`status: "blocked"`, `terminationReason: "engagement_sync_failed"`) and `resumeAssessmentRun` whenever engagement synchronization to the local Python Strix Gateway fails, ensuring no execution or resume request is ever dispatched to an unsynchronized gateway.
 - **Removed Post-Rejection Auto-Authorization in Python Gateway (`strix/interface/api.py`, `strix/core/safety/scope_validator.py`):**

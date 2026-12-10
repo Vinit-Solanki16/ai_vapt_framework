@@ -55,12 +55,16 @@ export interface PlatformState {
   antigravityConfig: AntigravityConfig;
 }
 
-// Active job registry for cancellation & concurrency enforcement
-interface ActiveJobHandle {
+// Active job registry for cancellation, worker settlement confirmation & concurrency enforcement
+export interface ActiveJobHandle {
   runId: string;
   controller: AbortController;
   externalStrixRunId?: string;
+  engagementId?: string;
   startedAt: number;
+  settled: boolean;
+  settledPromise: Promise<void>;
+  resolveSettled: () => void;
 }
 
 const activeJobs = new Map<string, ActiveJobHandle>();
@@ -71,8 +75,24 @@ export function getActiveRunCount(): number {
   return activeJobs.size;
 }
 
-export function registerActiveJob(runId: string, controller: AbortController): void {
-  activeJobs.set(runId, { runId, controller, startedAt: Date.now() });
+export function registerActiveJob(
+  runId: string,
+  controller: AbortController,
+  options?: { engagementId?: string }
+): void {
+  let resolveSettled!: () => void;
+  const settledPromise = new Promise<void>((resolve) => {
+    resolveSettled = resolve;
+  });
+  activeJobs.set(runId, {
+    runId,
+    controller,
+    engagementId: options?.engagementId,
+    startedAt: Date.now(),
+    settled: false,
+    settledPromise,
+    resolveSettled,
+  });
 }
 
 export function attachExternalStrixRunId(runId: string, externalRunId: string): void {
@@ -81,11 +101,52 @@ export function attachExternalStrixRunId(runId: string, externalRunId: string): 
 }
 
 export function unregisterActiveJob(runId: string): void {
-  activeJobs.delete(runId);
+  const h = activeJobs.get(runId);
+  if (h) {
+    h.settled = true;
+    h.resolveSettled();
+    activeJobs.delete(runId);
+  }
 }
 
 export function getActiveJob(runId: string): ActiveJobHandle | undefined {
   return activeJobs.get(runId);
+}
+
+export function listActiveJobsForEngagement(engagementId: string): ActiveJobHandle[] {
+  const matches: ActiveJobHandle[] = [];
+  for (const job of activeJobs.values()) {
+    if (job.engagementId === engagementId) {
+      matches.push(job);
+    }
+  }
+  return matches;
+}
+
+/**
+ * Waits up to `timeoutMs` for an aborted local job to finish cleanup and call `unregisterActiveJob`.
+ * Returns `true` if the worker actually settled, or `false` if it failed to terminate within timeout.
+ */
+export async function waitForActiveJobSettlement(runId: string, timeoutMs = 5000): Promise<boolean> {
+  const job = activeJobs.get(runId);
+  if (!job || job.settled) return true;
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (!done) {
+        done = true;
+        resolve(Boolean(job.settled));
+      }
+    }, Math.max(50, timeoutMs));
+
+    void job.settledPromise.then(() => {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        resolve(true);
+      }
+    });
+  });
 }
 
 export function publishRunStreamEvent(
