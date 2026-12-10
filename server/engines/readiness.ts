@@ -347,7 +347,7 @@ export async function inspectDeepRuntimeReadiness(options?: {
       available: true,
       statusDetail: `Running on ${subsystems.bindHost}`,
       version: process.version,
-      purpose: "AI-VAPT 2.0 Unified Operations API, Security Tool Manager, SSE Telemetry & Static Security Engines",
+      purpose: "AI-VAPT 3.0 Unified Operations API, Security Tool Manager, SSE Telemetry & Static Security Engines",
     },
     {
       name: "Local Python Strix Gateway",
@@ -568,6 +568,23 @@ export async function inspectDeepRuntimeReadiness(options?: {
       status: "implemented_verified",
       engine: "GitHub Actions Security Linter + Fingerprint Regression Diff Engine",
       notes: "Detects write-all permissions, unpinned actions, pull_request_target misuse, script injection, and compares findings across runs.",
+    },
+    {
+      id: "cap-ai-security-static",
+      domain: "ai_security",
+      capability: "AI & ML Security Assessment (LLM, RAG, Agents, MCP, Zero-Exec Pickle/Keras/ONNX/GGUF & Behavioral Lab Probes)",
+      status: "implemented_verified",
+      engine: "AI Security Static & Behavioral Evaluator + OWASP LLM/Agentic/ATLAS/NIST AI RMF Mapper + garak/PyRIT/Promptfoo/ModelScan Importers",
+      notes: "Zero-execution serialized model inspection, prompt/RAG/MCP/inference static auditing, isolated Target vs Evaluator behavioral lab probes, and GAP-1-v2-ai-security prioritization.",
+    },
+    {
+      id: "cap-ai-security-gpu",
+      domain: "ai_security",
+      capability: "White-Box Gradient Adversarial Testing & Large Local Model Inference",
+      status: "requires_external_infra",
+      engine: "External GPU / Isolated ML Lab Worker",
+      notes: "Gradient-based adversarial example generation and local multi-billion-parameter model hosting require dedicated GPU acceleration outside this CPU-only container.",
+      externalRequirement: "Isolated GPU workstation or ML testing host",
     },
   ];
 

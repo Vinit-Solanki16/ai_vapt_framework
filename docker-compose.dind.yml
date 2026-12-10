@@ -1,4 +1,4 @@
-# AI-VAPT 2.0 Optional Docker Socket / DinD Override for Autonomous Strix Sandboxes
+# AI-VAPT 2.7 Optional Docker Socket / DinD Override for Autonomous Strix Sandboxes
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d
 # Mounts the host or Codespaces DinD Docker socket into strix-gateway so the local

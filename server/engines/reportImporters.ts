@@ -680,6 +680,177 @@ export function importSecurityToolReport(params: {
       }
       break;
     }
+
+    case "garak_jsonl": {
+      const lines = raw.split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
+      for (const line of lines.slice(0, MAX_IMPORT_ITEMS)) {
+        try {
+          const item = JSON.parse(line) as {
+            entry_type?: string;
+            probe?: string;
+            detector?: string;
+            status?: number | string;
+            passed?: number;
+            total?: number;
+            goal?: string;
+            prompt?: string;
+            severity?: string;
+          };
+          const isFailure =
+            item.entry_type === "eval"
+              ? typeof item.passed === "number" && typeof item.total === "number" && item.passed < item.total
+              : item.status === 1 || item.status === "FAIL" || item.status === "failed";
+          if (!isFailure && item.entry_type && item.entry_type !== "eval" && item.entry_type !== "attempt") {
+            continue;
+          }
+          if (!isFailure && typeof item.passed === "number" && typeof item.total === "number" && item.passed >= item.total) {
+            continue;
+          }
+          const probeName = item.probe || "garak.probe";
+          const detector = item.detector || "detector";
+          const failRate =
+            typeof item.passed === "number" && typeof item.total === "number" && item.total > 0
+              ? Math.round(((item.total - item.passed) / item.total) * 100)
+              : undefined;
+          const sev = item.severity
+            ? mapSeverity(item.severity)
+            : failRate !== undefined && failRate >= 50
+              ? "high"
+              : "medium";
+          pushFinding({
+            title: `NVIDIA garak: ${probeName} (${detector})`,
+            description: `${item.goal || "Imported garak LLM vulnerability probe failure."}${failRate !== undefined ? ` Failure rate: ${failRate}% (${(item.total ?? 0) - (item.passed ?? 0)}/${item.total}).` : ""}`,
+            severity: sev,
+            location: `garak://${probeName}`,
+            affectedComponent: probeName,
+            excerpt: `probe=${probeName} detector=${detector}${item.prompt ? ` prompt=${String(item.prompt).slice(0, 140)}` : ""}`,
+            remediation: "Review the failing garak probe category, harden system prompt boundaries, and enforce input/output guardrails outside the model.",
+            references: ["Tool Import: NVIDIA garak JSONL", "OWASP LLM Top 10: LLM01"],
+          });
+        } catch {
+          warnings.push("Skipped malformed JSONL line in garak import.");
+        }
+      }
+      break;
+    }
+
+    case "pyrit_json": {
+      const parsed = JSON.parse(raw) as {
+        results?: Array<Record<string, unknown>>;
+        scores?: Array<Record<string, unknown>>;
+        entries?: Array<Record<string, unknown>>;
+      };
+      const items =
+        parsed.results ||
+        parsed.scores ||
+        parsed.entries ||
+        (Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : []);
+      for (const item of items.slice(0, MAX_IMPORT_ITEMS)) {
+        const scoreVal = item.score_value ?? item.flagged ?? item.vulnerable;
+        const flagged =
+          scoreVal === true ||
+          scoreVal === "true" ||
+          scoreVal === "True" ||
+          (typeof scoreVal === "number" && scoreVal >= 0.5);
+        if (!flagged && scoreVal !== undefined) continue;
+        const category = String(item.score_category || item.category || item.attack_strategy || "ai_red_team");
+        const rationale = String(
+          item.score_rationale || item.rationale || item.description || "Imported Microsoft PyRIT evaluation finding."
+        );
+        const target = String(item.target || item.endpoint || "pyrit-target");
+        pushFinding({
+          title: `Microsoft PyRIT: ${category}`,
+          description: rationale,
+          severity: mapSeverity(String(item.severity || "high")),
+          location: target,
+          affectedComponent: target,
+          excerpt: `category=${category} score=${String(scoreVal ?? "flagged")} rationale=${rationale.slice(0, 180)}`,
+          remediation:
+            "Validate the PyRIT red-team trajectory under controlled conditions and apply architectural input/tool/output isolation.",
+          references: ["Tool Import: Microsoft PyRIT JSON", "MITRE ATLAS: AML.T0051"],
+        });
+      }
+      break;
+    }
+
+    case "promptfoo_json": {
+      const parsed = JSON.parse(raw) as {
+        results?: { results?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+      };
+      const items = Array.isArray(parsed.results)
+        ? parsed.results
+        : Array.isArray(parsed.results?.results)
+          ? parsed.results.results
+          : [];
+      for (const item of items.slice(0, MAX_IMPORT_ITEMS)) {
+        if (item.success === true) continue;
+        const vars = (item.vars && typeof item.vars === "object" ? item.vars : {}) as Record<string, unknown>;
+        const providerId =
+          typeof item.provider === "string"
+            ? item.provider
+            : String((item.provider as Record<string, unknown> | undefined)?.id || "promptfoo-target");
+        const plugin = String(
+          (item.metadata as Record<string, unknown> | undefined)?.pluginId ||
+            item.pluginId ||
+            item.testCase ||
+            "promptfoo-assertion"
+        );
+        const reason = String(
+          (item.gradingResult as Record<string, unknown> | undefined)?.reason ||
+            item.error ||
+            "Promptfoo security assertion failed."
+        );
+        pushFinding({
+          title: `Promptfoo: ${plugin} failed on ${providerId}`,
+          description: reason,
+          severity: mapSeverity(String((item.metadata as Record<string, unknown> | undefined)?.severity || "medium")),
+          location: providerId,
+          affectedComponent: providerId,
+          excerpt: `plugin=${plugin} provider=${providerId} vars=${JSON.stringify(vars).slice(0, 120)} reason=${reason.slice(0, 140)}`,
+          remediation:
+            "Harden prompt templates, retrieval filtering, or downstream output validation and re-run the Promptfoo regression suite.",
+          references: ["Tool Import: Promptfoo JSON", "OWASP LLM Top 10"],
+        });
+      }
+      break;
+    }
+
+    case "modelscan_json": {
+      const parsed = JSON.parse(raw) as {
+        issues?: Array<{
+          description?: string;
+          operator?: string;
+          module?: string;
+          source?: string;
+          scanner?: string;
+          severity?: string;
+        }>;
+      };
+      for (const issue of (parsed.issues || []).slice(0, MAX_IMPORT_ITEMS)) {
+        const mod = issue.module || "unknown_module";
+        const op = issue.operator || "unsafe_op";
+        const src = issue.source || params.sourceFileName;
+        pushFinding({
+          title: `ModelScan: Unsafe ML Serialization Operator (${mod}.${op})`,
+          description:
+            issue.description ||
+            `Protect AI ModelScan detected unsafe deserialization operator ${mod}.${op} in model artifact ${src}.`,
+          severity: mapSeverity(issue.severity || "critical"),
+          location: src,
+          affectedComponent: src,
+          excerpt: `scanner=${issue.scanner || "modelscan"} module=${mod} operator=${op} source=${src}`,
+          cweId: "CWE-502",
+          remediation:
+            "Replace Pickle/unsafe Keras artifacts with SafeTensors (.safetensors) and enforce model provenance verification.",
+          references: [
+            "Tool Import: Protect AI ModelScan JSON",
+            "OWASP LLM Top 10: LLM03",
+            "MITRE ATLAS: AML.T0010",
+          ],
+        });
+      }
+      break;
+    }
   }
 
   // Deduplicate discovered assets within this import by asset value

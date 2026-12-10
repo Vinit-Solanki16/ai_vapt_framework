@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   CheckCircle2,
   Cpu,
@@ -10,12 +10,19 @@ import {
   Server,
   ShieldCheck,
   Sparkles,
+  Terminal,
+  UserCheck,
   Wrench,
 } from "lucide-react";
 import type {
   AgentRoleConfig,
   AgentRoleId,
   AiProviderConfig,
+  AntigravityAuthMethod,
+  AntigravityEscalationPolicy,
+  AntigravityExecutionMode,
+  AntigravityReasoningLevel,
+  AntigravityStatusSnapshot,
   AuthSessionInfo,
   ConfidentialityConfig,
   ReadinessResponse,
@@ -104,6 +111,169 @@ export function AiAndReadinessView({
     categoriesTriggered: string[];
   } | null>(null);
 
+  // Google Antigravity (Google Auth First & Gemini 4 Hydrogen) state
+  const [agStatus, setAgStatus] = useState<AntigravityStatusSnapshot | null>(null);
+  const [agModels, setAgModels] = useState<
+    Array<{
+      id: string;
+      label: string;
+      tier: string;
+      supportedReasoningLevels: AntigravityReasoningLevel[];
+      googleAuthSupported: boolean;
+      notes: string;
+    }>
+  >([]);
+  const [agPreferredAuth, setAgPreferredAuth] = useState<AntigravityAuthMethod>("agy_cli_google_account");
+  const [agExecutionMode, setAgExecutionMode] = useState<AntigravityExecutionMode>("local_cli");
+  const [agModel, setAgModel] = useState("gemini-4-hydrogen");
+  const [agReasoning, setAgReasoning] = useState<AntigravityReasoningLevel>("low");
+  const [agEscalation, setAgEscalation] = useState<AntigravityEscalationPolicy>("auto_escalate_complex");
+  const [agMaxEscalated, setAgMaxEscalated] = useState<AntigravityReasoningLevel>("high");
+  const [agFallbackProviderId, setAgFallbackProviderId] = useState("provider-openrouter");
+  const [agGcpProjectId, setAgGcpProjectId] = useState("");
+  const [agGcpLocation, setAgGcpLocation] = useState("us-central1");
+  const [agBusy, setAgBusy] = useState<"probe" | "verify" | "save" | "oauth" | null>(null);
+  const [agFeedback, setAgFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  const syncAgFormFromStatus = useCallback((st: AntigravityStatusSnapshot) => {
+    setAgStatus(st);
+    setAgPreferredAuth(st.config.preferredAuthMethod);
+    setAgExecutionMode(st.config.executionMode);
+    setAgModel(st.config.model);
+    setAgReasoning(st.config.defaultReasoningLevel);
+    setAgEscalation(st.config.escalationPolicy);
+    setAgMaxEscalated(st.config.maxEscalatedLevel);
+    setAgFallbackProviderId(st.config.fallbackProviderId || "provider-openrouter");
+    setAgGcpProjectId(st.config.gcpProjectId || st.adcProject || "");
+    setAgGcpLocation(st.config.gcpLocation || st.adcLocation || "us-central1");
+  }, []);
+
+  const loadAntigravity = useCallback(async () => {
+    try {
+      const res = await api.getAntigravityStatus();
+      syncAgFormFromStatus(res.status);
+      setAgModels(res.models || []);
+    } catch {
+      // Non-fatal if endpoint unavailable during startup
+    }
+  }, [syncAgFormFromStatus]);
+
+  useEffect(() => {
+    void loadAntigravity();
+  }, [loadAntigravity]);
+
+  async function handleProbeAntigravity() {
+    setAgBusy("probe");
+    setAgFeedback(null);
+    try {
+      const res = await api.probeAntigravity();
+      syncAgFormFromStatus(res.status);
+      setAgFeedback({
+        text: `Probed host Google Auth & Antigravity CLI: ${res.status.activeAuthDetail}`,
+      });
+      onRefresh();
+    } catch (err) {
+      setAgFeedback({
+        text: err instanceof Error ? err.message : "Failed to probe Antigravity authentication status.",
+        isError: true,
+      });
+    } finally {
+      setAgBusy(null);
+    }
+  }
+
+  async function handleVerifyAntigravityAccount() {
+    setAgBusy("verify");
+    setAgFeedback(null);
+    try {
+      const res = await api.verifyAntigravityAccount();
+      syncAgFormFromStatus(res.status);
+      setAgFeedback({
+        text: res.detail,
+        isError: res.accountAccessStatus !== "verified",
+      });
+      onRefresh();
+    } catch (err) {
+      setAgFeedback({
+        text: err instanceof Error ? err.message : "Live Google Antigravity account verification failed.",
+        isError: true,
+      });
+    } finally {
+      setAgBusy(null);
+    }
+  }
+
+  async function handleSaveAntigravityConfig() {
+    setAgBusy("save");
+    setAgFeedback(null);
+    try {
+      const res = await api.updateAntigravityConfig({
+        preferredAuthMethod: agPreferredAuth,
+        executionMode: agExecutionMode,
+        model: agModel,
+        defaultReasoningLevel: agReasoning,
+        escalationPolicy: agEscalation,
+        maxEscalatedLevel: agMaxEscalated,
+        fallbackProviderId: agFallbackProviderId,
+        gcpProjectId: agGcpProjectId.trim(),
+        gcpLocation: agGcpLocation.trim() || "us-central1",
+      });
+      syncAgFormFromStatus(res.status);
+      setAgFeedback({
+        text: `Saved Google Antigravity & Hydrogen configuration (${res.status.config.model}, default reasoning: ${res.status.config.defaultReasoningLevel}).`,
+      });
+      onRefresh();
+    } catch (err) {
+      setAgFeedback({
+        text: err instanceof Error ? err.message : "Failed to save Antigravity configuration.",
+        isError: true,
+      });
+    } finally {
+      setAgBusy(null);
+    }
+  }
+
+  async function handleConnectGoogleAuth() {
+    setAgBusy("oauth");
+    setAgFeedback(null);
+    try {
+      const res = await api.connectAntigravityGoogleAuth();
+      syncAgFormFromStatus(res.status);
+      setAgFeedback({
+        text: `${res.detail} ${res.instructions?.browserSignIn || ""}`.trim(),
+        isError: !res.ok,
+      });
+      onRefresh();
+    } catch (err) {
+      setAgFeedback({
+        text: err instanceof Error ? err.message : "Official Google Antigravity authentication workflow failed.",
+        isError: true,
+      });
+    } finally {
+      setAgBusy(null);
+    }
+  }
+
+  async function handleDisconnectGoogleOAuth() {
+    setAgBusy("oauth");
+    setAgFeedback(null);
+    try {
+      const res = await api.disconnectAntigravityGoogleOAuth();
+      syncAgFormFromStatus(res.status);
+      setAgFeedback({
+        text: res.detail || "Cleared the in-memory compatibility session. Use `agy` / `/logout` on the host for official CLI sign-out.",
+      });
+      onRefresh();
+    } catch (err) {
+      setAgFeedback({
+        text: err instanceof Error ? err.message : "Failed to disconnect Google OAuth session.",
+        isError: true,
+      });
+    } finally {
+      setAgBusy(null);
+    }
+  }
+
   function selectProvider(p: AiProviderConfig) {
     setSelectedProviderId(p.id);
     setEditBaseUrl(p.baseUrl);
@@ -168,8 +338,11 @@ export function AiAndReadinessView({
         contextWindow: Number(editContext),
         monthlyBudgetUsd: Number(editBudget),
         isActive: setActive || selected.isActive,
-        apiKey: sessionApiKey.trim() || undefined,
-        persistEncrypted,
+        apiKey:
+          selected.provider === "google_antigravity"
+            ? undefined
+            : sessionApiKey.trim() || undefined,
+        persistEncrypted: selected.provider === "google_antigravity" ? false : persistEncrypted,
       });
       setSessionApiKey("");
       const baseText = res.warning
@@ -318,7 +491,7 @@ export function AiAndReadinessView({
           AI Providers, Security &amp; System Readiness
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Manage all 6 AI providers with live inference verification and budget caps, enforce confidentiality &amp; RBAC controls, and inspect deep host diagnostics.
+          Manage all {providers.length} AI providers including Google Antigravity (Google Auth &amp; Gemini 4 Hydrogen), enforce confidentiality &amp; RBAC controls, and inspect deep host diagnostics.
         </p>
       </div>
 
@@ -326,10 +499,20 @@ export function AiAndReadinessView({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         <div className="lg:col-span-5 space-y-2">
           <h2 className="text-base font-semibold text-slate-900 dark:text-white mb-2">
-            AI Provider Profiles (6 Adapters)
+            AI Provider Profiles ({providers.length} Adapters)
           </h2>
           {providers.map((p) => {
             const isSel = p.id === selected?.id;
+            const authSummary =
+              p.provider === "google_antigravity"
+                ? p.credentialSource === "google_auth"
+                  ? "Google Auth Active"
+                  : p.credentialSource === "env"
+                    ? "Server Runtime"
+                    : "Google Auth Required"
+                : p.hasApiKey
+                  ? `Key (${p.credentialSource})`
+                  : "No Key";
             return (
               <button
                 key={p.id}
@@ -345,13 +528,24 @@ export function AiAndReadinessView({
                   <span className="text-sm font-semibold text-slate-900 dark:text-white">
                     {p.name}
                   </span>
-                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                     {p.isActive ? "ACTIVE" : p.tier}
                   </span>
                 </div>
-                <div className="mt-1 text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
-                  {p.model} &middot; {p.hasApiKey ? `Key (${p.credentialSource})` : "No Key"} &middot;{" "}
-                  {p.lastInferenceStatus === "verified" ? "Inference Verified" : p.lastStatus || "unconfigured"}
+                <div className="mt-1 flex items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
+                  <span className="truncate">
+                    {p.model} &middot; {authSummary} &middot;{" "}
+                    {p.lastInferenceStatus === "verified" ? "Inference Verified" : p.lastStatus || "unconfigured"}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] uppercase ${
+                      p.providerKind === "agent_runtime"
+                        ? "border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 bg-blue-50/70 dark:bg-blue-950/30"
+                        : "border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400"
+                    }`}
+                  >
+                    {p.providerKind === "agent_runtime" ? "Agent Runtime" : "Model Inference"}
+                  </span>
                 </div>
               </button>
             );
@@ -362,11 +556,24 @@ export function AiAndReadinessView({
           <div className="lg:col-span-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] p-6 space-y-4">
             <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-4">
               <div className="min-w-0 flex-1">
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  {selected.name}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                    {selected.name}
+                  </h3>
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-mono uppercase ${
+                      selected.providerKind === "agent_runtime"
+                        ? "border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 bg-blue-50/70 dark:bg-blue-950/30"
+                        : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400"
+                    }`}
+                  >
+                    {selected.providerKind === "agent_runtime" ? "Agent Runtime" : "Model Inference"}
+                  </span>
+                </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Endpoints are validated against private/metadata targets before saving. Provider failures degrade safely to deterministic engines.
+                  {selected.provider === "google_antigravity"
+                    ? "Google Antigravity operates as a Google-authenticated agent & Hydrogen runtime for Assistant, AI Security Evaluator, and Verification stages. Classic Strix LiteLLM coordinator/reviewer roles require a LiteLLM-compatible Model Inference provider."
+                    : "Endpoints are validated against private/metadata targets before saving. Provider failures degrade safely to deterministic engines."}
                 </p>
               </div>
               <div className="shrink-0 text-right text-xs font-mono tabular-nums text-slate-500">
@@ -491,7 +698,17 @@ export function AiAndReadinessView({
               </div>
             </div>
 
-            {selected.provider !== "ollama" && (
+            {selected.provider === "google_antigravity" ? (
+              <div className="rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/25 p-3.5 text-xs text-slate-700 dark:text-slate-200 space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold text-blue-800 dark:text-blue-300">
+                  <UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Google Authentication Enabled (No Gemini API Key Required)</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300">
+                  Google Antigravity uses official Google Authentication — run the <code className="font-mono">agy</code> CLI for browser/SSH sign-in, or use Google Cloud ADC / Vertex AI (<code className="font-mono">gcloud auth application-default login</code>). Manual API keys, browser cookies, and copied restricted tokens are intentionally not requested for this provider.
+                </p>
+              </div>
+            ) : selected.provider !== "ollama" ? (
               <div className="space-y-2">
                 <label htmlFor="prov-key" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Server-Side API Key Override (Source: {selected.credentialSource})
@@ -525,7 +742,7 @@ export function AiAndReadinessView({
                   </span>
                 </label>
               </div>
-            )}
+            ) : null}
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
@@ -588,15 +805,18 @@ export function AiAndReadinessView({
                   Reset Spend
                 </button>
               )}
-              {selected.provider !== "ollama" && selected.credentialSource !== "none" && selected.credentialSource !== "env" && (
-                <button
-                  type="button"
-                  onClick={() => handleProviderAction({ clearApiKey: true })}
-                  className="text-xs font-medium text-red-600 dark:text-red-400 hover:underline"
-                >
-                  Clear Session Key
-                </button>
-              )}
+              {selected.provider !== "ollama" &&
+                selected.provider !== "google_antigravity" &&
+                selected.credentialSource !== "none" &&
+                selected.credentialSource !== "env" && (
+                  <button
+                    type="button"
+                    onClick={() => handleProviderAction({ clearApiKey: true })}
+                    className="text-xs font-medium text-red-600 dark:text-red-400 hover:underline"
+                  >
+                    Clear Session Key
+                  </button>
+                )}
             </div>
 
             {providerFeedback && (
@@ -611,6 +831,412 @@ export function AiAndReadinessView({
                 {providerFeedback.text}
               </div>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* Google Antigravity — Google Authentication & Gemini 4 Hydrogen */}
+      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <UserCheck className="h-4 w-4 text-blue-500" aria-hidden="true" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Google Antigravity — Google Authentication &amp; Gemini 4 Hydrogen
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Authenticate via official Google Antigravity channels: the official <code className="font-mono">agy</code> CLI Google Account login (<code className="font-mono">agy</code> / <code className="font-mono">agy -p --output-format stream-json</code>), headless <code className="font-mono">AGY_ADC_AUTH=1</code> / Google Cloud Vertex AI ADC, or an ephemeral OAuth 2.0 Bearer token. Reasoning starts at <span className="font-mono">low</span> and never silently substitutes an ordinary Gemini API key.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={agBusy !== null}
+              onClick={handleProbeAntigravity}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${agBusy === "probe" ? "animate-spin" : ""}`} aria-hidden="true" />
+              {agBusy === "probe" ? "Probing..." : "Probe Host Auth & agy CLI"}
+            </button>
+            <button
+              type="button"
+              disabled={agBusy !== null}
+              onClick={handleVerifyAntigravityAccount}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              {agBusy === "verify" ? "Verifying Live..." : "Verify Account & Models"}
+            </button>
+          </div>
+        </div>
+
+        {/* Re-auth required alert */}
+        {agStatus?.reauthRequired && (
+          <div
+            role="alert"
+            className="rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300"
+          >
+            <span className="font-semibold">Google Authentication Expired — Re-authentication Required: </span>
+            The local compatibility session expired. Re-authenticate through the official{" "}
+            <code className="font-mono">agy</code> browser/SSH sign-in on the host, or configure Google Cloud ADC; copied browser tokens are not requested.
+          </div>
+        )}
+
+        {/* Legacy CLI or Separate GEMINI_API_KEY honesty banners */}
+        {agStatus?.legacyCliWarning && (
+          <div
+            role="status"
+            className="rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/20 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-300"
+          >
+            <span className="font-semibold">Legacy CLI Detected: </span>
+            {agStatus.legacyCliWarning}
+          </div>
+        )}
+        {agStatus?.separateGeminiApiKeyDetected && !agStatus.isGenuineAntigravityActive && (
+          <div
+            role="status"
+            className="rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0E14] px-3.5 py-2 text-xs text-slate-700 dark:text-slate-300"
+          >
+            <span className="font-semibold">Honest Boundary Notice: </span>
+            A separate <code className="font-mono">GEMINI_API_KEY</code> is set in the environment for the ordinary{" "}
+            <span className="font-medium">Google Gemini</span> API provider, but it is NOT substituted for genuine Google Antigravity authentication.
+          </div>
+        )}
+
+        {/* Live Probed Google Auth Channels */}
+        {agStatus && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0E14] p-3 space-y-1">
+                <div className="text-[11px] font-mono uppercase text-slate-500">Account Access Status</div>
+                <div
+                  className={`text-xs font-semibold font-mono ${
+                    agStatus.accountAccessStatus === "verified"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : agStatus.accountAccessStatus === "access_denied"
+                        ? "text-red-600 dark:text-red-400"
+                        : "text-amber-600 dark:text-amber-400"
+                  }`}
+                >
+                  {agStatus.accountAccessStatus || agStatus.activeAuthPath}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {agStatus.accountAccessDetail || agStatus.activeAuthDetail}
+                </div>
+                <div className="text-[10px] font-mono text-slate-400">
+                  Channel: {agStatus.activeAuthPath} &middot; Genuine:{" "}
+                  {agStatus.isGenuineAntigravityActive ? "yes" : "no"}
+                </div>
+              </div>
+
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0E14] p-3 space-y-1">
+                <div className="flex items-center gap-1 text-[11px] font-mono uppercase text-slate-500">
+                  <Terminal className="h-3 w-3" aria-hidden="true" />
+                  <span>Official agy CLI</span>
+                </div>
+                <div
+                  className={`text-xs font-semibold font-mono ${
+                    agStatus.cliAuthStatus === "authenticated"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-amber-600 dark:text-amber-400"
+                  }`}
+                >
+                  {agStatus.cliAuthStatus}
+                  {agStatus.cliBinary ? ` (${agStatus.cliBinary})` : ""}
+                  {agStatus.cliVersion ? ` · ${agStatus.cliVersion}` : ""}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">{agStatus.cliAuthDetail}</div>
+              </div>
+
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0E14] p-3 space-y-1">
+                <div className="text-[11px] font-mono uppercase text-slate-500">Google Cloud ADC / Vertex</div>
+                <div
+                  className={`text-xs font-semibold font-mono ${
+                    agStatus.adcDetected
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-slate-600 dark:text-slate-400"
+                  }`}
+                >
+                  {agStatus.adcDetected ? `Detected (${agStatus.adcSource})` : "Not Detected"}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {agStatus.adcDetected
+                    ? `Project: ${agStatus.adcProject || "unset"} · Region: ${agStatus.adcLocation || "us-central1"} · AGY_ADC_AUTH=${agStatus.agyAdcAuthEnv ? "1" : "auto"}`
+                    : "Run `gcloud auth application-default login` on host (or set AGY_ADC_AUTH=1 with ADC) for headless Vertex AI."}
+                </div>
+              </div>
+
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0E14] p-3 space-y-1">
+                <div className="text-[11px] font-mono uppercase text-slate-500">OAuth 2.0 Bearer &amp; Agent</div>
+                <div
+                  className={`text-xs font-semibold font-mono ${
+                    agStatus.oauthBearerActive
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-slate-600 dark:text-slate-400"
+                  }`}
+                >
+                  {agStatus.oauthBearerActive
+                    ? `Connected${agStatus.oauthAccountEmail ? ` (${agStatus.oauthAccountEmail})` : ""}`
+                    : "No Active OAuth Session"}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Managed Agent: <span className="font-mono">{agStatus.managedAgentStatus}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Discovered Models & Capabilities Honesty Strip */}
+            <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0E14] px-3.5 py-2.5 space-y-1.5 text-[11px]">
+              {agStatus.discoveredModels && agStatus.discoveredModels.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">Models:</span>
+                  {agStatus.discoveredModels.slice(0, 8).map((dm) => (
+                    <button
+                      key={dm.id}
+                      type="button"
+                      onClick={() => setAgModel(dm.id)}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                        dm.verified
+                          ? "border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
+                          : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:border-blue-400"
+                      }`}
+                    >
+                      {dm.id} [{dm.verified ? `verified · ${dm.source}` : "reference catalog"}]
+                    </button>
+                  ))}
+                </div>
+              )}
+              {agStatus.capabilities?.embeddedOAuthNote && (
+                <div className="text-slate-500 dark:text-slate-400">
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">Auth Honesty: </span>
+                  {agStatus.capabilities.embeddedOAuthNote}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Official Google Antigravity authentication workflow */}
+        <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0E14] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                Connect Google Account through official Antigravity
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                AI-VAPT never asks for browser cookies, copied OAuth tokens, or restricted auth material. On the host running AI-VAPT, run <code className="font-mono">agy</code>, complete the official Google browser/SSH sign-in, then return here. For headless use, configure Google Cloud ADC and <code className="font-mono">AGY_ADC_AUTH=1</code>.
+              </p>
+            </div>
+            {(agStatus?.oauthBearerActive || agStatus?.cliAuthStatus === "authenticated" || agStatus?.adcDetected) && (
+              <button
+                type="button"
+                disabled={agBusy !== null}
+                onClick={handleDisconnectGoogleOAuth}
+                className="rounded-md border border-red-300 dark:border-red-900/60 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap"
+              >
+                Clear Local Compatibility Session
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={agBusy !== null}
+              onClick={() => void handleConnectGoogleAuth()}
+              className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {agBusy === "oauth" ? "Checking official session..." : "Start official auth workflow"}
+            </button>
+            <button
+              type="button"
+              disabled={agBusy !== null}
+              onClick={() => void handleVerifyAntigravityAccount()}
+              className="rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-900 disabled:opacity-50"
+            >
+              Verify Account & Discover Models
+            </button>
+          </div>
+        </div>
+
+        {/* Gemini 4 Hydrogen Reasoning, Auth Routing & Fallback Settings */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <label htmlFor="ag-pref-auth" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Preferred Google Auth Channel
+            </label>
+            <select
+              id="ag-pref-auth"
+              value={agPreferredAuth}
+              onChange={(e) => setAgPreferredAuth(e.target.value as AntigravityAuthMethod)}
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            >
+              <option value="agy_cli_google_account">Official agy CLI (Google Account / Keyring)</option>
+              <option value="google_adc_vertex">Google Cloud ADC / Vertex AI (AGY_ADC_AUTH=1)</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="ag-exec-mode" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Execution Mode
+            </label>
+            <select
+              id="ag-exec-mode"
+              value={agExecutionMode}
+              onChange={(e) => setAgExecutionMode(e.target.value as AntigravityExecutionMode)}
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            >
+              <option value="local_cli">Official agy CLI (stream-json headless)</option>
+              <option value="hydrogen_direct">Gemini 4 Hydrogen Direct (ADC / OAuth)</option>
+              <option value="antigravity_agent">Antigravity Managed Agent</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="ag-model" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Model (verified or catalog)
+            </label>
+            <select
+              id="ag-model"
+              value={agModel}
+              onChange={(e) => setAgModel(e.target.value)}
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+            >
+              {agStatus?.discoveredModels && agStatus.discoveredModels.length > 0 ? (
+                agStatus.discoveredModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName || m.id} ({m.id}) {m.verified ? "[verified]" : "[catalog]"}
+                  </option>
+                ))
+              ) : agModels.length > 0 ? (
+                agModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} ({m.id})
+                  </option>
+                ))
+              ) : (
+                <>
+                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (gemini-4-hydrogen)</option>
+                  <option value="antigravity-preview-09-2026">Antigravity Agent (antigravity-preview-09-2026)</option>
+                </>
+              )}
+              {agModel &&
+                !(agStatus?.discoveredModels || []).some((m) => m.id === agModel) &&
+                !agModels.some((m) => m.id === agModel) && (
+                  <option value={agModel}>{agModel} (custom)</option>
+                )}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="ag-gcp-loc" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Vertex AI Location
+            </label>
+            <input
+              id="ag-gcp-loc"
+              type="text"
+              value={agGcpLocation}
+              onChange={(e) => setAgGcpLocation(e.target.value)}
+              placeholder="us-central1"
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="ag-reasoning" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Default Reasoning Level
+            </label>
+            <select
+              id="ag-reasoning"
+              value={agReasoning}
+              onChange={(e) => setAgReasoning(e.target.value as AntigravityReasoningLevel)}
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            >
+              <option value="low">Low (Default — Balanced &amp; Fast)</option>
+              <option value="medium">Medium (Deep Multi-Step)</option>
+              <option value="high">High (Complex Root-Cause / Architecture)</option>
+              <option value="xhigh">XHigh (Maximum Reasoning)</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="ag-escalation" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Reasoning Escalation Policy
+            </label>
+            <select
+              id="ag-escalation"
+              value={agEscalation}
+              onChange={(e) => setAgEscalation(e.target.value as AntigravityEscalationPolicy)}
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            >
+              <option value="auto_escalate_complex">Auto-Escalate Complex Prompts</option>
+              <option value="stay_low">Stay at Default Level</option>
+              <option value="manual_only">Manual Per-Prompt Override Only</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="ag-max-esc" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Max Auto-Escalated Level
+            </label>
+            <select
+              id="ag-max-esc"
+              value={agMaxEscalated}
+              onChange={(e) => setAgMaxEscalated(e.target.value as AntigravityReasoningLevel)}
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            >
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">XHigh</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="ag-fallback" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Fallback Provider on HTTP 429
+            </label>
+            <select
+              id="ag-fallback"
+              value={agFallbackProviderId}
+              onChange={(e) => setAgFallbackProviderId(e.target.value)}
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            >
+              {providers
+                .filter((p) => p.provider !== "google_antigravity")
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.model})
+                  </option>
+                ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-200 dark:border-slate-800">
+          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            Gemini 4 Hygiene Active: omits deprecated temperature/topP/topK/thinkingBudget/minimal params
+          </div>
+          <button
+            type="button"
+            disabled={agBusy !== null}
+            onClick={handleSaveAntigravityConfig}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            {agBusy === "save" ? "Saving..." : "Save Antigravity Settings"}
+          </button>
+        </div>
+
+        {agFeedback && (
+          <div
+            role="status"
+            className={`text-xs ${
+              agFeedback.isError ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"
+            }`}
+          >
+            {agFeedback.text}
           </div>
         )}
       </div>
@@ -665,13 +1291,24 @@ export function AiAndReadinessView({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-900 dark:text-white">{role.name}</span>
-                      <span
-                        className={`text-[11px] font-mono ${
-                          role.enabled ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400"
-                        }`}
-                      >
-                        {role.enabled ? "ENABLED" : "DISABLED"}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`rounded border px-1 py-0.5 text-[9px] font-mono uppercase ${
+                            role.antigravityCompatible === false
+                              ? "border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300"
+                              : "border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300"
+                          }`}
+                        >
+                          {role.antigravityCompatible === false ? "Strix LiteLLM" : "AG + LLM"}
+                        </span>
+                        <span
+                          className={`text-[11px] font-mono ${
+                            role.enabled ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400"
+                          }`}
+                        >
+                          {role.enabled ? "ENABLED" : "DISABLED"}
+                        </span>
+                      </div>
                     </div>
                     <div className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
                       {bindingLabel} &middot; {assignedName}
@@ -700,11 +1337,25 @@ export function AiAndReadinessView({
                 </div>
 
                 {selectedRole.executionSummary && (
-                  <div className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300">
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                      Actual Execution Binding ({selectedRole.executesIndependentWorker ? "Independent Worker" : "Config / Stage Binding"}):{" "}
-                    </span>
-                    {selectedRole.executionSummary}
+                  <div className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                    <div>
+                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                        Actual Execution Binding ({selectedRole.executesIndependentWorker ? "Independent Worker" : "Config / Stage Binding"}):{" "}
+                      </span>
+                      {selectedRole.executionSummary}
+                    </div>
+                    {selectedRole.antigravityCompatibilityNote && (
+                      <div
+                        className={
+                          selectedRole.antigravityCompatible === false
+                            ? "text-amber-700 dark:text-amber-300"
+                            : "text-blue-700 dark:text-blue-300"
+                        }
+                      >
+                        <span className="font-mono font-semibold">Provider Compatibility: </span>
+                        {selectedRole.antigravityCompatibilityNote}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -720,11 +1371,16 @@ export function AiAndReadinessView({
                       className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111622] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
                     >
                       <option value="inherit_active">Inherit Active Provider</option>
-                      {providers.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({p.model})
-                        </option>
-                      ))}
+                      {providers.map((p) => {
+                        const incompatible =
+                          p.provider === "google_antigravity" && selectedRole.antigravityCompatible === false;
+                        return (
+                          <option key={p.id} value={p.id} disabled={incompatible}>
+                            {p.name} ({p.model})
+                            {incompatible ? " — Incompatible (Strix LiteLLM Only)" : ""}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
                   <div>

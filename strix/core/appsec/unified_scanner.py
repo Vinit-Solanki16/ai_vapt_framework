@@ -61,9 +61,7 @@ _TEXT_RULES: tuple[tuple[str, str, str, float, str, str, re.Pattern[str]], ...] 
         9.4,
         "CWE-78",
         "Use argument arrays with shell=False and strict allowlist validation.",
-        re.compile(
-            r"subprocess\.(?:run|Popen|call)\([^)]*shell\s*=\s*True|os\.system\s*\(", re.IGNORECASE
-        ),
+        re.compile(r"subprocess\.(?:run|Popen|call)\([^)]*shell\s*=\s*True|os\.system\s*\(", re.IGNORECASE),
     ),
     (
         "source_code",
@@ -81,9 +79,7 @@ _TEXT_RULES: tuple[tuple[str, str, str, float, str, str, re.Pattern[str]], ...] 
         9.3,
         "CWE-798",
         "Rotate exposed credentials immediately and inject via environment variables or secret vault.",
-        re.compile(
-            r"\b(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{24,}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)"
-        ),
+        re.compile(r"\b(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{24,}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)"),
     ),
     (
         "container_supply_chain",
@@ -92,9 +88,7 @@ _TEXT_RULES: tuple[tuple[str, str, str, float, str, str, re.Pattern[str]], ...] 
         7.3,
         "CWE-250",
         "Pin base images by digest and configure a non-root USER instruction.",
-        re.compile(
-            r"^\s*FROM\s+\S+:latest\b|privileged\s*:\s*true|/var/run/docker\.sock", re.IGNORECASE
-        ),
+        re.compile(r"^\s*FROM\s+\S+:latest\b|privileged\s*:\s*true|/var/run/docker\.sock", re.IGNORECASE),
     ),
     (
         "cloud_iac",
@@ -103,10 +97,7 @@ _TEXT_RULES: tuple[tuple[str, str, str, float, str, str, re.Pattern[str]], ...] 
         9.1,
         "CWE-284",
         "Restrict CIDR ranges, enable encryption at rest, and apply least-privilege IAM.",
-        re.compile(
-            r'cidr_blocks\s*=\s*\[[^\]]*"0\.0\.0\.0/0"|acl\s*=\s*"public-read"|Action"\s*:\s*"\*"',
-            re.IGNORECASE,
-        ),
+        re.compile(r'cidr_blocks\s*=\s*\[[^\]]*"0\.0\.0\.0/0"|acl\s*=\s*"public-read"|Action"\s*:\s*"\*"', re.IGNORECASE),
     ),
     (
         "mobile_app",
@@ -115,10 +106,7 @@ _TEXT_RULES: tuple[tuple[str, str, str, float, str, str, re.Pattern[str]], ...] 
         7.4,
         "CWE-319",
         "Disable debuggable builds, cleartext HTTP traffic, and global iOS ATS bypasses.",
-        re.compile(
-            r'android:debuggable\s*=\s*"true"|usesCleartextTraffic\s*=\s*"true"|NSAllowsArbitraryLoads',
-            re.IGNORECASE,
-        ),
+        re.compile(r'android:debuggable\s*=\s*"true"|usesCleartextTraffic\s*=\s*"true"|NSAllowsArbitraryLoads', re.IGNORECASE),
     ),
     (
         "devsecops",
@@ -127,28 +115,15 @@ _TEXT_RULES: tuple[tuple[str, str, str, float, str, str, re.Pattern[str]], ...] 
         8.5,
         "CWE-78",
         "Scope GITHUB_TOKEN to read-only and bind event fields via intermediate env vars.",
-        re.compile(
-            r"permissions\s*:\s*write-all|\$\{\{\s*github\.event\.(?:issue|pull_request)\.",
-            re.IGNORECASE,
-        ),
+        re.compile(r"permissions\s*:\s*write-all|\$\{\{\s*github\.event\.(?:issue|pull_request)\.", re.IGNORECASE),
     ),
 )
 
 _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(
-            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
-        ),
-        "[REDACTED_PRIVATE_KEY]",
-    ),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
-    (
-        re.compile(
-            r"\b(?:sk-or-v1-[A-Za-z0-9]{16,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})\b"
-        ),
-        "[REDACTED_API_KEY]",
-    ),
+    (re.compile(r"\b(?:sk-or-v1-[A-Za-z0-9]{16,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
 )
 
@@ -214,11 +189,7 @@ def analyze_binary_bytes(file_name: str, data: bytes) -> BinaryHardeningReport:
     sha256 = hashlib.sha256(data).hexdigest()
     entropy = _shannon_entropy(data)
     ascii_text = data.decode("latin-1", errors="ignore")
-    dangerous = [
-        s
-        for s in ("strcpy", "strcat", "gets", "sprintf", "system")
-        if re.search(rf"\b{s}\b", ascii_text)
-    ]
+    dangerous = [s for s in ("strcpy", "strcat", "gets", "sprintf", "system") if re.search(rf"\b{s}\b", ascii_text)]
 
     file_format = "Unknown"
     arch = "Unknown"
@@ -226,11 +197,7 @@ def analyze_binary_bytes(file_name: str, data: bytes) -> BinaryHardeningReport:
     pie_aslr = "unknown"
     nx_dep = "unknown"
     relro = "n/a"
-    canary = (
-        "detected"
-        if "__stack_chk_fail" in ascii_text or "__security_cookie" in ascii_text
-        else "not_detected"
-    )
+    canary = "detected" if "__stack_chk_fail" in ascii_text or "__security_cookie" in ascii_text else "not_detected"
     code_sig = "unknown"
 
     if len(data) >= 20 and data[:4] == b"\x7fELF":

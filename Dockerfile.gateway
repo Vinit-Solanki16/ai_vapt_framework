@@ -1,4 +1,4 @@
-# AI-VAPT 2.0 Local Python Strix Gateway Container
+# AI-VAPT 3.0 Local Python Strix Gateway Container
 # Runs the preserved Python 3.12 Strix FastAPI Gateway (port 8000) locally
 # without requiring any commercial Strix cloud subscription.
 # Includes Docker CLI (docker.io) so _is_docker_available() and sandbox
@@ -20,13 +20,16 @@ RUN apt-get update \
     && curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml uv.lock* README.md ./
+COPY pyproject.toml uv.lock* requirements.lock* README.md ./
 COPY scripts/tui_sidecar_hook.py ./scripts/tui_sidecar_hook.py
 COPY strix ./strix
 
 RUN uv venv /app/.venv \
     && if [ -f /app/uv.lock ]; then \
          uv sync --frozen --no-dev --link-mode=copy || uv pip install --python /app/.venv/bin/python --no-cache .; \
+       elif [ -f /app/requirements.lock ]; then \
+         uv pip install --python /app/.venv/bin/python --no-cache -r /app/requirements.lock \
+         && uv pip install --python /app/.venv/bin/python --no-cache --no-deps .; \
        else \
          uv pip install --python /app/.venv/bin/python --no-cache .; \
        fi

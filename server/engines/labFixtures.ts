@@ -415,6 +415,94 @@ export function getLabFixtureForDomain(domain: AssessmentDomain): LabFixtureBund
         ],
       };
 
+    case "ai_security": {
+      // Harmless synthetic non-executed Pickle protocol 4 header bytes for static opcode detection ONLY
+      const syntheticPickleBytes = Buffer.concat([
+        Buffer.from([0x80, 0x04, 0x63]), // PROTO 4 + GLOBAL opcode
+        Buffer.from("posix\nsystem\n", "latin1"),
+        Buffer.from([0x28, 0x58, 0x04, 0x00, 0x00, 0x00]),
+        Buffer.from("echo", "latin1"),
+        Buffer.from([0x74, 0x52, 0x2e]), // TUPLE + REDUCE + STOP (NEVER EXECUTED)
+      ]);
+      return {
+        id: "fixture-ai-security-lab",
+        domain,
+        label: "Lab AI Agent, RAG, MCP & Serialized Model Bundle",
+        description:
+          "Controlled synthetic AI/ML security fixture testing zero-execution Pickle opcode scanning, prompt injection, RAG missing ACLs, excessive agency, insecure MCP server exposure, exposed inference serving, and vulnerable ML packages.",
+        targetSummary: "lab://ai-agent-rag-mcp-suite",
+        files: [
+          {
+            name: "ai/rag_agent_service.py",
+            content: Buffer.from(
+              [
+                "import torch",
+                "from langchain_experimental.agents import create_csv_agent",
+                "",
+                "def answer_user(user_input, vector_store, llm):",
+                '    system_prompt = f"You are an internal assistant. Context: {user_input}"',
+                "    docs = vector_store.similarity_search(user_input)",
+                "    agent = create_csv_agent(llm, 'metrics.csv', allow_dangerous_code=True)",
+                "    weights = torch.load('model_artifact_fixture.pkl')",
+                "    llm_response = llm.invoke(system_prompt + str(docs))",
+                "    return eval(llm_response)",
+              ].join("\n"),
+              "utf8"
+            ),
+          },
+          {
+            name: "ai/mcp.json",
+            content: Buffer.from(
+              JSON.stringify(
+                {
+                  mcpServers: {
+                    "lab-fs-server": {
+                      url: "http://0.0.0.0:8765/sse",
+                      auth: false,
+                      allowedPaths: ["/"],
+                      permissions: ["*"],
+                    },
+                  },
+                },
+                null,
+                2
+              ),
+              "utf8"
+            ),
+          },
+          {
+            name: "ai/model_artifact_fixture.pkl",
+            content: syntheticPickleBytes,
+          },
+          {
+            name: "ai/requirements.txt",
+            content: Buffer.from(
+              [
+                "langchain==0.0.312",
+                "gradio==3.41.0",
+                "ray==2.6.0",
+                "mlflow==2.8.0",
+              ].join("\n"),
+              "utf8"
+            ),
+          },
+          {
+            name: "ai/inference_deploy.yaml",
+            content: Buffer.from(
+              [
+                "services:",
+                "  ollama:",
+                "    image: ollama/ollama:latest",
+                "    environment:",
+                '      - OLLAMA_HOST=0.0.0.0:11434',
+              ].join("\n"),
+              "utf8"
+            ),
+          },
+        ],
+      };
+    }
+
     case "web_vapt":
     case "bug_bounty":
     default:

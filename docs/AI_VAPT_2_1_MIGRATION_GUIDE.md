@@ -27,5 +27,5 @@ AI-VAPT 2.1 eliminates the architectural disconnect between the React/Node.js mu
 
 - **GitHub Codespaces (4 vCPU / 16 GB RAM)**: `.devcontainer/Dockerfile` preserves the Yarn GPG repository fix and adds Node.js 22 LTS alongside Python 3.12. `.devcontainer/devcontainer.json` forwards ports `3000`, `8000`, and `8080`, and safely runs `uv sync --frozen` only when `uv.lock` is present (falling back to `uv sync --link-mode=copy`) followed by `npm install && npm run build`.
 - **Generating `uv.lock` on a Python 3.12+ host**: If you want locked Python builds in CI/Codespaces, run `uv lock` on a host with Python 3.12+ and commit the generated `uv.lock`. AI-VAPT 2.1 intentionally does not ship a fabricated or synthetic lockfile.
-- **Docker / Compose**: `Dockerfile`/`Dockerfile.console` and `Dockerfile.gateway` build the AI-VAPT console and local Strix Gateway on port `3000` and `8000`; `containers/Dockerfile` remains the isolated Strix pentest sandbox image.
+- **Docker / Compose**: A root `Dockerfile` and `docker-compose.yml` build and run the AI-VAPT 2.1 Unified Console on port `3000`, while `containers/Dockerfile` remains untouched for the isolated Strix pentest sandbox.
 - **Concurrency Cap**: `AI_VAPT_MAX_CONCURRENT_RUNS` defaults to `2` to prevent CPU/RAM exhaustion in 4 vCPU / 16 GB Codespaces and WSL2 environments.

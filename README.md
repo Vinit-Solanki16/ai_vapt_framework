@@ -1,6 +1,6 @@
 <div align="center">
 
-# AI-VAPT 2.0
+# AI-VAPT 3.0 Preview
 
 ### Autonomous AI-Powered Vulnerability Assessment & Penetration Testing Platform
 
@@ -12,7 +12,7 @@ Autonomous AI security agents that discover, investigate, and validate applicati
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/Python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://github.com/Vinit-Solanki16/ai_vapt_framework)
 [![Node.js 22 LTS](https://img.shields.io/badge/Node.js-22%20LTS-339933.svg)](package.json)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-green.svg)](LICENSE)
-[![Release: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-orange.svg)](CHANGELOG.md)
+[![Release: v3.0.0](https://img.shields.io/badge/Release-v3.0.0-orange.svg)](CHANGELOG.md)
 
 </div>
 
@@ -20,9 +20,7 @@ Autonomous AI security agents that discover, investigate, and validate applicati
 
 ## 1. Project Overview
 
-**AI-VAPT 2.0** is a local-first AI-powered application security assessment platform combining the preserved Python Strix v1.7.1 dynamic execution engine and validated GAP-1/GAP-2 research algorithms with a modern React Operations Console (port `3000`), unified fail-closed Node/Python authorization and scope enforcement with immediate worker termination, interactive GAP-2 Decision-Pivoting DAG with full pagination and causal edge separation, a live-probing 19-tool Security Tool Manager with 12 defensive report importers, a fully connected 8-stage authorized Bug Bounty workspace, and multi-domain static/parser analyzers (Source Code, APIs, Desktop, Mobile, Binary/Firmware, Containers/SBOM, Cloud/IaC, DevSecOps).
-
-This `release/2.0` branch publishes the AI-VAPT 2.0.0 application release. The preserved Python Strix package keeps its independent upstream versioning and dependency constraints.
+**AI-VAPT 3.0** is a local-first preview release combining the preserved Python Strix v1.7.1 dynamic execution engine and validated GAP-1/GAP-2 research algorithms with a modern React Operations Console (port `3000`), unified fail-closed Node/Python authorization and scope enforcement with immediate worker termination, interactive GAP-2 Decision-Pivoting DAG with full pagination and causal edge separation, a live-probing 23-tool Security Tool Manager with defensive report importers, a fully connected 8-stage authorized Bug Bounty workspace, multi-domain static/parser analyzers, controlled AI/ML security labs, and an approval-gated workspace assistant.
 
 Unlike traditional static vulnerability scanners that produce excessive noise and unverified alert lists, AI-VAPT combines deterministic parsers and optional host CLI tools with multi-agent LLM reasoning inside an isolated Docker sandbox to probe authorized attack surfaces, execute active verification payloads, and produce tamper-evident cryptographic SHA-256 evidence digests for findings and posture observations.
 
@@ -160,7 +158,7 @@ When using remote self-hosted models (e.g. Qwen3-Coder hosted on Kaggle or remot
 
 1. **Strict Dynamic Configuration:** AI-VAPT strictly prohibits hardcoding ephemeral tunnel URLs (such as `[temporary Cloudflare tunnel endpoint]`) in source code or configuration files.
 2. **Web Console Profile Registration:**
-   - Open **AI Models** (`http://localhost:8000/#/settings`).
+   - Open **AI Models** (`http://localhost:3000/#/settings`).
    - Under **Cloud Hosted (Custom OpenAI-Compatible)**, click **Add Profile**.
    - Enter your active session endpoint:
      - **Base URL:** `[temporary Cloudflare tunnel endpoint]/v1`
@@ -187,7 +185,15 @@ AI-VAPT includes an automated management script for the OWASP Juice Shop lab tar
 
 ---
 
-## 10. Application Startup and Shutdown
+## 10. AI-VAPT 3.0 Preview Boundaries
+
+The 3.0 branch is a release candidate pending interactive runtime acceptance. The Google Antigravity integration uses the official `agy` CLI browser/SSH sign-in or Google Cloud ADC; AI-VAPT does not request browser cookies, copied OAuth bearer tokens, or restricted authentication material. After signing in on the host, use **Verify Account & Discover Models** in the console. Models shown as reference catalog entries are not treated as available until live discovery succeeds.
+
+AI/ML evaluation separates zero-execution artifact inspection from controlled behavioral probes against an explicitly authorized target or the loopback lab fixture. The evaluator covers 12 defensive categories with bounded repeats and cancellation. A partial, cancelled, unreachable, or unverified run is reported as incomplete; it is never presented as full dynamic coverage. The workspace assistant is confined to the repository, blocks credentials and protected research paths, proposes diffs before approval, detects stale files, applies multi-file changes transactionally, and refuses rollback over newer on-disk edits.
+
+---
+
+## 11. Application Startup and Shutdown
 
 Manage the AI-VAPT backend service using `./ai-vapt.sh`:
 
@@ -215,7 +221,7 @@ Manage the AI-VAPT backend service using `./ai-vapt.sh`:
 
 ---
 
-## 11. Assessment Workflow
+## 12. Assessment Workflow
 
 ```
 [Target Input] ──► [Crawler & SCA Profiling] ──► [GAP-1 Candidate Triage]
@@ -245,7 +251,7 @@ Manage the AI-VAPT backend service using `./ai-vapt.sh`:
 
 ---
 
-## 12. Report Formats
+## 13. Report Formats
 
 Every assessment automatically generates audit-grade deliverables in `strix_runs/<run-id>/`:
 
@@ -258,37 +264,41 @@ Every assessment automatically generates audit-grade deliverables in `strix_runs
 
 ---
 
-## 13. Testing Instructions
+## 14. Testing Instructions
 
 Run the automated test and code quality suites:
 
 ```bash
-# 1. Run the full repository test suite
-.venv/bin/python -m pytest tests/
+# 1. Run the Python suite with the frozen environment
+uv run pytest
 
-# 2. Run reporting and export subsystem tests
+# 2. Run the React/Node engine suite
+npm ci
+npm test
+
+# 3. Run reporting and export subsystem tests
 .venv/bin/python -m pytest tests/test_report*.py
 
-# 3. Run targeted assessment integrity regression tests
+# 4. Run targeted assessment integrity regression tests
 .venv/bin/python -m pytest tests/test_assessment_integrity_run_14ee778a_remediation.py \
                            tests/test_phase_b_defect_remediation.py \
                            tests/test_phase5_live_execution_fixes.py
 
-# 4. Code formatting & linting (Ruff)
-.venv/bin/ruff check .
+# 5. Code formatting & linting (Ruff)
+uv run ruff check .
 
-# 5. Static type checking (Mypy)
-.venv/bin/mypy strix/
+# 6. Static type checking (Mypy)
+uv run mypy strix/
 
-# 6. Static security analysis (Bandit)
-.venv/bin/bandit -r strix/ -ll -ii
+# 7. Static security analysis (Bandit)
+uv run bandit -r strix/ -ll -ii
 ```
 
 ---
 
-## 14. Documented Operational Boundaries, Limitations & Responsible Use (AI-VAPT 2.0)
+## 15. Documented Operational Boundaries, Limitations & Responsible Use (v1.7.0 / v1.7.1)
 
-To ensure academic and operational transparency, AI-VAPT 2.0 retains the following limitations and qualifications:
+To ensure academic and operational transparency, the following qualifications are documented for the v1.7.0 / v1.7.1 release:
 
 1. **Candidate Verification Standards:** AI-VAPT strictly distinguishes genuine vulnerabilities from security observations. Hardening defects (e.g. missing security headers or wildcard CORS on unauthenticated static endpoints) are categorized as `VALIDATED_OBSERVATIONS` and are not claimed as weaponized exploits.
 2. **GAP-2 Adaptive Pivots:** Bounded alternative-path pivoting ($k \le 2$) triggers upon execution obstacles (timeouts, blocks). When endpoints respond deterministically without error, the engine completes candidate investigations without unnecessary pivoting.
@@ -300,7 +310,7 @@ To ensure academic and operational transparency, AI-VAPT 2.0 retains the followi
 
 ---
 
-## 15. License & Contributing
+## 16. License & Contributing
 
 * **License:** AI-VAPT is licensed under the [Apache License, Version 2.0](LICENSE).
 * **Contributing:** Pull requests, bug reports, and security disclosures are welcome. Please ensure all modifications pass `pytest`, `ruff`, `mypy`, and `bandit` before submitting.

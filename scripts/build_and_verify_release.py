@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AI-VAPT 2.0 Clean Release Packager & Programmatic Release Archive Auditor.
+AI-VAPT 3.0 Clean Release Packager & Programmatic Release Archive Auditor.
 
 Builds a clean release ZIP excluding runtime state, credentials, caches, and
 AI Studio artifacts, then re-opens the built ZIP and verifies:
@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = Path("/tmp/ai-vapt-2.0-release.zip")
+DEFAULT_OUTPUT = Path("/tmp/ai-vapt-3.0-release.zip")
 
 EXCLUDED_DIRS = {
     ".git",
@@ -54,7 +54,7 @@ EXCLUDED_EXACT_FILES = {
     ".ai-vapt.pid",
     "ai_vapt_server.log",
     ".DS_Store",
-    "metadata.json",
+    "bun.lock",
 }
 
 EXCLUDED_SUFFIXES = (
@@ -79,11 +79,9 @@ REQUIRED_FILES = [
     "containers/Dockerfile.sandbox",
     "containers/docker-entrypoint.sh",
     "docker-compose.yml",
-    "docker-compose.dind.yml",
     "package.json",
     "package-lock.json",
     "pyproject.toml",
-    "uv.lock",
     "setup.sh",
     "ai-vapt.sh",
     "start.sh",

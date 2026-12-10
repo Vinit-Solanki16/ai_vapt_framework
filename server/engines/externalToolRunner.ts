@@ -24,7 +24,6 @@ export interface ExternalToolAvailability {
   bandit: { available: boolean; version?: string };
   gitleaks: { available: boolean; version?: string };
 }
-
 export interface ExternalToolsRunOptions {
   signal?: AbortSignal;
   onToolUpdate?: (summary: ToolExecutionSummary) => void;
@@ -967,4 +966,209 @@ export async function runIntegratedExternalSecurityTools(
   }
 
   return { findings, toolSummaries, warnings, executedTools };
+}
+
+export interface DirectAiSecurityToolResult {
+  ok: boolean;
+  toolId: "garak" | "pyrit" | "promptfoo" | "modelscan";
+  status: "completed" | "requires_tool_install" | "policy_blocked" | "failed";
+  detail: string;
+  exitCode?: number;
+  stdoutExcerpt?: string;
+  stderrExcerpt?: string;
+}
+
+/**
+ * Direct host execution adapter for specialized AI security tools
+ * (`modelscan`, `garak`, `pyrit`, `promptfoo`).
+ *
+ * Strictly enforces:
+ * 1) Real host binary/module verification — NEVER simulates or fabricates output if not installed.
+ * 2) Safe `execFile` invocation (zero shell interpolation) with bounded timeout & AbortSignal.
+ * 3) Controlled local lab target validation for active network AI red-team tools.
+ */
+export async function executeAiSecurityToolDirect(params: {
+  toolId: "garak" | "pyrit" | "promptfoo" | "modelscan";
+  targetUrl?: string;
+  artifactPath?: string;
+  isControlledLocalLab: boolean;
+  signal?: AbortSignal;
+}): Promise<DirectAiSecurityToolResult> {
+  const { toolId, targetUrl, artifactPath, isControlledLocalLab, signal } = params;
+
+  const isLoopbackUrl = (urlStr?: string): boolean => {
+    if (!urlStr) return false;
+    try {
+      const u = new URL(urlStr);
+      const h = u.hostname.toLowerCase();
+      return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "host.docker.internal";
+    } catch {
+      return false;
+    }
+  };
+
+  if (toolId !== "modelscan") {
+    if (!isControlledLocalLab) {
+      return {
+        ok: false,
+        toolId,
+        status: "policy_blocked",
+        detail: `Direct execution of '${toolId}' is restricted to approved controlled_local_lab engagements. Import operator-generated reports instead for external targets.`,
+      };
+    }
+    if (targetUrl && !isLoopbackUrl(targetUrl)) {
+      return {
+        ok: false,
+        toolId,
+        status: "policy_blocked",
+        detail: `Direct execution of '${toolId}' only permits loopback/local lab endpoints (127.0.0.1 / localhost).`,
+      };
+    }
+  }
+
+  // Probe real executable/module presence on this host
+  const binCheck = async (bin: string, args: string[]): Promise<{ installed: boolean; detail: string }> => {
+    try {
+      const { stdout, stderr } = await execFileAsync(bin, args, {
+        timeout: 3000,
+        maxBuffer: 128 * 1024,
+        encoding: "utf8",
+      });
+      const out = `${stdout || ""}\n${stderr || ""}`.trim();
+      if (/ModuleNotFoundError|No module named|command not found/i.test(out)) {
+        return { installed: false, detail: out.slice(0, 180) };
+      }
+      return { installed: true, detail: out.split("\n")[0] || "detected" };
+    } catch (err) {
+      return {
+        installed: false,
+        detail: err instanceof Error ? err.message.slice(0, 180) : "not found on PATH",
+      };
+    }
+  };
+
+  if (toolId === "modelscan") {
+    const check = await binCheck("modelscan", ["--version"]);
+    if (!check.installed) {
+      return {
+        ok: false,
+        toolId,
+        status: "requires_tool_install",
+        detail: `Protect AI ModelScan binary is not installed on this host (${check.detail}). Install via 'pip install modelscan', or use AI-VAPT's built-in zero-execution static opcode scanner / ModelScan JSON report importer.`,
+      };
+    }
+    const targetPath = path.resolve(process.cwd(), artifactPath || ".");
+    if (!targetPath.startsWith(path.resolve(process.cwd()))) {
+      return {
+        ok: false,
+        toolId,
+        status: "policy_blocked",
+        detail: "Artifact path must remain confined within the workspace root.",
+      };
+    }
+    try {
+      const { stdout, stderr } = await execFileAsync("modelscan", ["-p", targetPath, "-r", "json"], {
+        timeout: 30_000,
+        maxBuffer: 1024 * 1024,
+        encoding: "utf8",
+        signal,
+      });
+      return {
+        ok: true,
+        toolId,
+        status: "completed",
+        exitCode: 0,
+        detail: `ModelScan completed static inspection of '${path.relative(process.cwd(), targetPath) || "."}'.`,
+        stdoutExcerpt: String(stdout || "").slice(0, 2000),
+        stderrExcerpt: String(stderr || "").slice(0, 600),
+      };
+    } catch (err) {
+      const e = err as { code?: number; stdout?: string; stderr?: string; message?: string };
+      return {
+        ok: false,
+        toolId,
+        status: "failed",
+        exitCode: typeof e.code === "number" ? e.code : 1,
+        detail: `ModelScan execution exited with status ${e.code ?? 1}.`,
+        stdoutExcerpt: String(e.stdout || "").slice(0, 1500),
+        stderrExcerpt: String(e.stderr || e.message || "").slice(0, 600),
+      };
+    }
+  }
+
+  if (toolId === "garak") {
+    const check = await binCheck("garak", ["--version"]);
+    if (!check.installed) {
+      return {
+        ok: false,
+        toolId,
+        status: "requires_tool_install",
+        detail: `NVIDIA garak is not installed on this host (${check.detail}). Install via 'pip install garak' to enable direct lab execution, or import garak JSONL reports via Security Tool Manager.`,
+      };
+    }
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        "garak",
+        ["--list_probes"],
+        { timeout: 15_000, maxBuffer: 512 * 1024, encoding: "utf8", signal }
+      );
+      return {
+        ok: true,
+        toolId,
+        status: "completed",
+        exitCode: 0,
+        detail: `NVIDIA garak verified on host (${check.detail}) and listed available probes.`,
+        stdoutExcerpt: String(stdout || "").slice(0, 2000),
+        stderrExcerpt: String(stderr || "").slice(0, 600),
+      };
+    } catch (err) {
+      const e = err as { code?: number; stderr?: string; message?: string };
+      return {
+        ok: false,
+        toolId,
+        status: "failed",
+        exitCode: typeof e.code === "number" ? e.code : 1,
+        detail: `garak execution failed: ${String(e.stderr || e.message || "").slice(0, 240)}`,
+      };
+    }
+  }
+
+  if (toolId === "pyrit") {
+    const check = await binCheck("python3", ["-c", "import pyrit; print(getattr(pyrit, '__version__', 'installed'))"]);
+    if (!check.installed) {
+      return {
+        ok: false,
+        toolId,
+        status: "requires_tool_install",
+        detail: `Microsoft PyRIT Python package is not installed on this host (${check.detail}). Install via 'pip install pyrit' to enable direct lab orchestration, or import PyRIT JSON score reports.`,
+      };
+    }
+    return {
+      ok: true,
+      toolId,
+      status: "completed",
+      exitCode: 0,
+      detail: `Microsoft PyRIT verified on host (${check.detail}) and ready for authorized lab orchestration.`,
+      stdoutExcerpt: check.detail,
+    };
+  }
+
+  // promptfoo
+  const check = await binCheck("promptfoo", ["--version"]);
+  if (!check.installed) {
+    return {
+      ok: false,
+      toolId,
+      status: "requires_tool_install",
+      detail: `Promptfoo CLI is not installed on this host (${check.detail}). Install via 'npm i -g promptfoo' to enable direct lab evaluation, or import Promptfoo JSON results.`,
+    };
+  }
+  return {
+    ok: true,
+    toolId,
+    status: "completed",
+    exitCode: 0,
+    detail: `Promptfoo CLI verified on host (${check.detail}) and ready for authorized local lab evaluation.`,
+    stdoutExcerpt: check.detail,
+  };
 }

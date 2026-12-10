@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# AI-VAPT 2.0 — Local-First Unified Portable Setup Script
+# AI-VAPT 3.0 — Local-First Unified Portable Setup Script
 # ==============================================================================
 # Supports: GitHub Codespaces (4 vCPU / 16 GB RAM / DinD), Linux, Windows WSL2,
 # and macOS. Automatically handles Yarn GPG cleanup on Debian/Ubuntu, installs
@@ -65,7 +65,7 @@ cleanup_broken_yarn_apt_repo() {
 }
 
 echo -e "${BOLD}==============================================================================${RESET}"
-echo -e "${BOLD}   AI-VAPT 2.0 — Local-First Unified Setup & Runtime Verification${RESET}"
+echo -e "${BOLD}   AI-VAPT 3.0 — Local-First Unified Setup & Runtime Verification${RESET}"
 echo -e "${BOLD}==============================================================================${RESET}"
 
 # Restore canonical extensionless Dockerfiles from synced Dockerfile.* twins if stripped by an archive exporter
@@ -108,7 +108,7 @@ if command -v apt-get >/dev/null 2>&1; then
 fi
 
 # 2. Verify Node.js 20+ & Install Unified Console Dependencies
-log_step "2. Verifying Node.js 20+ & Installing AI-VAPT 2.0 Console Dependencies..."
+log_step "2. Verifying Node.js 20+ & Installing AI-VAPT 3.0 Console Dependencies..."
 NODE_MAJOR=0
 if command -v node >/dev/null 2>&1; then
     NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
@@ -123,7 +123,7 @@ if [ "$NODE_MAJOR" -lt 20 ] && command -v apt-get >/dev/null 2>&1; then
 fi
 
 if [ "$NODE_MAJOR" -lt 20 ]; then
-    log_error "Node.js 20+ (recommended Node 22 LTS) is required for AI-VAPT 2.0 Operations Console. Install Node.js 22 LTS and re-run ./setup.sh."
+    log_error "Node.js 20+ (recommended Node 22 LTS) is required for AI-VAPT 3.0 Operations Console. Install Node.js 22 LTS and re-run ./setup.sh."
     exit 1
 fi
 NODE_VER="$(node -v)"
@@ -135,7 +135,7 @@ else
     npm install
 fi
 npm run build
-log_success "AI-VAPT 2.0 Operations Console built cleanly (dist/)."
+log_success "AI-VAPT 3.0 Operations Console built cleanly (dist/)."
 
 # 3. Verify Python 3.12+ & uv for Local Strix Gateway (Non-fatal if < 3.12)
 log_step "3. Checking Python 3.12+ & Local Strix Gateway Environment..."
@@ -165,8 +165,13 @@ if [ -n "$PYTHON_BIN" ]; then
     if command -v uv >/dev/null 2>&1; then
         if [ -f "uv.lock" ]; then
             uv sync --frozen --link-mode=copy
+        elif [ -f "requirements.lock" ]; then
+            log_info "Syncing Python 3.12+ environment from pinned requirements.lock..."
+            uv venv .venv --python "$PYTHON_BIN" --allow-existing
+            uv pip install --python .venv/bin/python -r requirements.lock
+            uv pip install --python .venv/bin/python --no-deps -e .
         else
-            log_info "No uv.lock present; resolving and syncing Python 3.12+ environment into .venv..."
+            log_info "Resolving and syncing Python 3.12+ environment into .venv..."
             uv sync --link-mode=copy
         fi
     else
@@ -174,13 +179,18 @@ if [ -n "$PYTHON_BIN" ]; then
             "$PYTHON_BIN" -m venv .venv
         fi
         .venv/bin/python -m pip install --upgrade pip
-        .venv/bin/python -m pip install -e .
+        if [ -f "requirements.lock" ]; then
+            .venv/bin/python -m pip install -r requirements.lock
+            .venv/bin/python -m pip install --no-deps -e .
+        else
+            .venv/bin/python -m pip install -e .
+        fi
     fi
     PYTHON_READY=true
     log_success "Local Python Strix Gateway dependencies ready in .venv."
 else
     log_warn "Python 3.12+ not detected on this host."
-    log_info "AI-VAPT 2.0 Operations Console & static security engines (port 3000) are ready."
+    log_info "AI-VAPT 3.0 Operations Console & static security engines (port 3000) are ready."
     log_info "Install Python 3.12+ (or open in GitHub Codespaces) to enable the local Python Strix Gateway."
 fi
 
@@ -232,14 +242,14 @@ else
 fi
 
 DETECTED_CLI_TOOLS=()
-for tool in readelf strings semgrep trivy bandit gitleaks nuclei subfinder ffuf nmap sqlmap katana zap.sh; do
+for tool in agy readelf strings semgrep trivy bandit gitleaks nuclei subfinder ffuf nmap sqlmap katana zap.sh; do
     if command -v "$tool" >/dev/null 2>&1; then
         DETECTED_CLI_TOOLS+=("$tool")
     fi
 done
 
 echo -e "\n${BOLD}==============================================================================${RESET}"
-echo -e "${BOLD}                       AI-VAPT 2.0 SETUP SUMMARY                              ${RESET}"
+echo -e "${BOLD}                       AI-VAPT 3.0 SETUP SUMMARY                              ${RESET}"
 echo -e "${BOLD}==============================================================================${RESET}"
 echo -e "• Operations Console (3000): ${GREEN}Ready${RESET} (${NODE_VER})"
 echo -e "• Local Strix Gateway (8000):$([ "$PYTHON_READY" = true ] && echo -e " ${GREEN}Ready${RESET}" || echo -e " ${YELLOW}Skipped (requires Python 3.12+)${RESET}")"

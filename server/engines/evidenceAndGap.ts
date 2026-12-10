@@ -105,13 +105,15 @@ export function calculateGap1GeneralizedV2Score(params: {
   domain: AssessmentDomain;
 }): {
   score: number | undefined;
-  algorithm: "GAP-1-validated" | "GAP-1-v2-generalized";
+  algorithm: "GAP-1-validated" | "GAP-1-v2-generalized" | "GAP-1-v2-ai-security";
   usabilityRank: UsabilityRank | undefined;
 } {
-  const algo: "GAP-1-validated" | "GAP-1-v2-generalized" =
+  const algo: "GAP-1-validated" | "GAP-1-v2-generalized" | "GAP-1-v2-ai-security" =
     params.domain === "web_vapt" || params.domain === "api_security"
       ? "GAP-1-validated"
-      : "GAP-1-v2-generalized";
+      : params.domain === "ai_security"
+        ? "GAP-1-v2-ai-security"
+        : "GAP-1-v2-generalized";
 
   if (params.cvssScore === null || !Number.isFinite(params.cvssScore)) {
     return { score: undefined, algorithm: algo, usabilityRank: undefined };
@@ -146,7 +148,7 @@ export function calculateGap1GeneralizedV2Score(params: {
           ? 0.55
           : 0.2;
   const score = Number((baseProb * (0.4 + 0.6 * confidenceFactor * verificationMultiplier)).toFixed(4));
-  return { score, algorithm: "GAP-1-v2-generalized", usabilityRank: rank };
+  return { score, algorithm: algo, usabilityRank: rank };
 }
 
 /**

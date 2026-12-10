@@ -1,5 +1,6 @@
 import type {
   AgentHierarchyNode,
+  AgentRoleId,
   AiProviderConfig,
   EngagementRecord,
   EvidenceRecord,
@@ -8,6 +9,7 @@ import type {
   LiveTelemetryEvent,
   Severity,
 } from "../types.ts";
+import { ANTIGRAVITY_ROLE_COMPATIBILITY } from "./antigravityClient.ts";
 import { resolveInternalBridgeToken } from "./internalAuth.ts";
 
 export interface StrixGatewayLaunchInput {
@@ -136,8 +138,33 @@ export function buildStrixGatewayHeaders(extra?: Record<string, string>): Record
   return headers;
 }
 
+export function isProviderCompatibleWithStrixGateway(
+  kind?: AiProviderConfig["provider"]
+): boolean {
+  if (!kind) return true;
+  return kind !== "google_antigravity";
+}
+
+export function checkRoleProviderCompatibility(
+  roleId: AgentRoleId,
+  provider?: AiProviderConfig
+): { compatible: boolean; reason?: string } {
+  if (!provider) return { compatible: true };
+  if (provider.provider === "google_antigravity") {
+    const entry = ANTIGRAVITY_ROLE_COMPATIBILITY[roleId];
+    if (entry && !entry.compatible) {
+      return { compatible: false, reason: entry.note };
+    }
+  }
+  return { compatible: true };
+}
+
 function mapProviderKindForStrix(kind?: AiProviderConfig["provider"]): string {
   switch (kind) {
+    case "google_antigravity":
+      throw new Error(
+        "Google Antigravity is an Agent Runtime (Google Auth / Gemini 4 Hydrogen) and cannot be silently mapped to OpenRouter or dispatched as a Python Strix LiteLLM model provider. Select a Model Inference provider (OpenRouter, OpenAI, Anthropic, Google Gemini API, Local Ollama, or Cloud Hosted) for Strix Web VAPT runs."
+      );
     case "google":
       return "google";
     case "openai":
@@ -149,8 +176,10 @@ function mapProviderKindForStrix(kind?: AiProviderConfig["provider"]): string {
     case "cloud_hosted":
       return "cloud_hosted";
     case "openrouter":
-    default:
+    case undefined:
       return "openrouter";
+    default:
+      throw new Error(`Unsupported Strix LiteLLM provider kind: ${String(kind)}`);
   }
 }
 
@@ -886,6 +915,15 @@ export function normalizeStrixRunSnapshot(
 export async function launchStrixGatewayRun(
   input: StrixGatewayLaunchInput
 ): Promise<StrixGatewayLaunchResult> {
+  if (input.provider && !isProviderCompatibleWithStrixGateway(input.provider.provider)) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      error:
+        "Google Antigravity cannot be dispatched to the Python Strix LiteLLM gateway and will NOT be silently substituted with OpenRouter. Select a compatible Model Inference provider (OpenRouter, OpenAI, Anthropic, Google Gemini API, Local Ollama, or Cloud Hosted) for Strix Web VAPT runs.",
+    };
+  }
+
   const baseUrl = getStrixGatewayBaseUrl();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
@@ -1051,6 +1089,14 @@ export async function syncProviderToStrixGateway(
   apiKey?: string,
   reasoningEffort: "low" | "medium" | "high" = "low"
 ): Promise<{ synced: boolean; detail: string; skippedReason?: string }> {
+  if (!isProviderCompatibleWithStrixGateway(provider.provider)) {
+    return {
+      synced: false,
+      skippedReason: "google_antigravity_agent_runtime_not_strix_litellm",
+      detail:
+        "Google Antigravity is an Agent Runtime (Google Auth / Hydrogen) used by the AI-VAPT Assistant, AI Security Evaluator, and remediation roles. It is NOT silently synced or substituted as OpenRouter on the Python Strix LiteLLM gateway.",
+    };
+  }
   const baseUrl = getStrixGatewayBaseUrl();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);

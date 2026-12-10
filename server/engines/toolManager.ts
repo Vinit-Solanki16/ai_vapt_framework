@@ -330,6 +330,74 @@ const TOOL_CATALOG: ToolSpec[] = [
     compatibilityNotes:
       "Commercial desktop tool not bundled. Supports passive import of operator-exported Burp Suite XML issues and HAR captures.",
   },
+  {
+    id: "garak",
+    name: "NVIDIA garak (LLM Vulnerability Scanner)",
+    category: "ai_security",
+    executable: "garak",
+    versionArgs: ["--version"],
+    sandboxTokenPatterns: [/\bgarak\b/i],
+    importFormats: ["garak_jsonl"],
+    executionMode: "lab_only_or_import",
+    defaultPermissionState: "lab_only",
+    licenseNote: "Apache-2.0 (Optional Python AI security tool / report import)",
+    resourceProfile: "moderate",
+    compatibilityNotes:
+      "Evaluates LLM endpoints for prompt injection, leakage, and jailbreak weaknesses. Supports controlled local lab execution when installed and passive JSONL report import.",
+  },
+  {
+    id: "pyrit",
+    name: "Microsoft PyRIT (AI Red Teaming Toolkit)",
+    category: "ai_security",
+    executable: "pyrit",
+    altExecutables: ["python3"],
+    versionArgs: ["-c", "import pyrit; print(getattr(pyrit, '__version__', 'installed'))"],
+    validator: (stdout, stderr) => {
+      const combined = `${stdout}\n${stderr}`.trim();
+      if (/ModuleNotFoundError|No module named/i.test(combined) || !combined) {
+        return { valid: false, warning: "Python module 'pyrit' is not installed on this host." };
+      }
+      return { valid: true, version: `pyrit ${combined.split("\n")[0]}` };
+    },
+    sandboxTokenPatterns: [/\bpyrit\b/i],
+    importFormats: ["pyrit_json"],
+    executionMode: "lab_only_or_import",
+    defaultPermissionState: "lab_only",
+    licenseNote: "MIT (Optional Python AI red-teaming orchestration / report import)",
+    resourceProfile: "moderate",
+    compatibilityNotes:
+      "Multi-turn AI red-teaming framework. Requires explicit authorized lab engagement when run live; supports passive JSON score/conversation report import.",
+  },
+  {
+    id: "promptfoo",
+    name: "Promptfoo (LLM & RAG Security Eval)",
+    category: "ai_security",
+    executable: "promptfoo",
+    versionArgs: ["--version"],
+    sandboxTokenPatterns: [/\bpromptfoo\b/i],
+    importFormats: ["promptfoo_json"],
+    executionMode: "lab_only_or_import",
+    defaultPermissionState: "lab_only",
+    licenseNote: "MIT (Optional Node.js AI eval CLI / report import)",
+    resourceProfile: "low",
+    compatibilityNotes:
+      "Evaluates prompts, RAG pipelines, and agent guardrails against OWASP LLM Top 10 suites. Supports CLI probing when installed and passive JSON evaluation report import.",
+  },
+  {
+    id: "modelscan",
+    name: "Protect AI ModelScan (ML Artifact Scanner)",
+    category: "ai_security",
+    executable: "modelscan",
+    versionArgs: ["--version"],
+    sandboxTokenPatterns: [/\bmodelscan\b/i],
+    importFormats: ["modelscan_json"],
+    executionMode: "direct_static",
+    defaultPermissionState: "permitted_static",
+    licenseNote: "Apache-2.0 (Optional static ML model serialization scanner / report import)",
+    resourceProfile: "low",
+    compatibilityNotes:
+      "Static zero-execution scanner for Pickle, PyTorch, TensorFlow, and Keras model serialization threats. Complemented by AI-VAPT's built-in static opcode scanner and JSON report importer.",
+  },
 ];
 
 const TOOL_INVENTORY_TTL_MS = 15_000;
@@ -720,6 +788,22 @@ export async function getSecurityToolInventory(
         ? "version_probe_only"
         : "none";
 
+    const discoveryStatus: ManagedSecurityToolRecord["discoveryStatus"] = probe.installed
+      ? "installed_on_host"
+      : sandboxLiveVerified
+        ? "verified_in_sandbox"
+        : sandboxRecipeDeclared
+          ? "sandbox_declared_only"
+          : "not_installed_on_host";
+
+    const directExecutionSupported = spec.executionMode !== "import_only";
+    const directExecutionStatus: ManagedSecurityToolRecord["directExecutionStatus"] =
+      spec.executionMode === "import_only"
+        ? "import_only_by_policy"
+        : probe.installed
+          ? "ready_on_host"
+          : "requires_tool_install";
+
     return {
       id: spec.id,
       name: spec.name,
@@ -746,6 +830,9 @@ export async function getSecurityToolInventory(
           ? "Active execution blocked by safety policy."
           : undefined,
       unavailable,
+      discoveryStatus,
+      directExecutionSupported,
+      directExecutionStatus,
       verificationKind,
       importSupported: spec.importFormats.length > 0,
       importFormats: spec.importFormats,

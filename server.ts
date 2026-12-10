@@ -28,15 +28,19 @@ import {
 } from "./server/orchestrator.ts";
 import {
   clearRuntimeProviderApiKey,
+  createEmptyTelemetry,
   getActiveJob,
   getActiveRunCount,
   getSystemReadinessAndMatrix,
   loadState,
   MAX_CONCURRENT_RUNS,
+  publishRunStreamEvent,
+  registerActiveJob,
   resolveRoleAiConfig,
   saveState,
   setRuntimeProviderApiKey,
   subscribeRunStream,
+  unregisterActiveJob,
 } from "./server/store.ts";
 import {
   redactForExternalAi,
@@ -64,6 +68,7 @@ import {
   verifyProviderToolCalling,
 } from "./server/engines/aiProviderClient.ts";
 import {
+  checkRoleProviderCompatibility,
   deleteEngagementFromStrixGateway,
   syncEngagementToStrixGateway,
   syncProviderToStrixGateway,
@@ -101,8 +106,58 @@ import {
   transitionEngagementStage,
   type EngagementScopePatch,
 } from "./server/engines/bugBountyLifecycle.ts";
-import { buildGap1CandidateRecords } from "./server/engines/evidenceAndGap.ts";
+import {
+  buildGap1CandidateRecords,
+  calculateGap1GeneralizedV2Score,
+} from "./server/engines/evidenceAndGap.ts";
 import { captureResourceUsage } from "./server/store.ts";
+import { executeAiSecurityToolDirect } from "./server/engines/externalToolRunner.ts";
+import {
+  AI_BEHAVIORAL_PROBE_CATALOG,
+  AI_SECURITY_FRAMEWORK_CATALOG,
+  analyzeAiSecurityArtifacts,
+  buildInitialAiPipelineStages,
+  clearIsolatedTargetAiCredential,
+  handleControlledAiLabTargetRequest,
+  hasIsolatedTargetAiCredential,
+  invokeEvaluatorAiReview,
+  runControlledAiBehavioralEvaluation,
+  setIsolatedTargetAiCredential,
+} from "./server/engines/aiSecurityAnalyzer.ts";
+import {
+  ANTIGRAVITY_MODELS,
+  clearGoogleOAuthBearerSession,
+  getAntigravityStatus,
+  getGoogleOAuthBearerSessionMeta,
+  normalizeAntigravityAuthMethod,
+  verifyAntigravityAccountAndDiscoverModels,
+} from "./server/engines/antigravityClient.ts";
+import {
+  approveAndApplyAssistantChange,
+  approveAndExecuteAssistantOperation,
+  cancelAssistantSessionStream,
+  listApprovedDiagnostics,
+  proposeAssistantFileChange,
+  proposeAssistantOperation,
+  rejectAssistantChange,
+  rejectAssistantOperation,
+  rollbackAssistantChange,
+  runApprovedDiagnostic,
+  runAssistantTurn,
+} from "./server/engines/assistantEngine.ts";
+import type {
+  AiAssessmentMode,
+  AiTargetCategory,
+  AiTargetProfile,
+  AntigravityAuthMethod,
+  AntigravityExecutionMode,
+  AntigravityReasoningLevel,
+  AntigravityEscalationPolicy,
+  AssistantContextRef,
+  AssistantDiagnosticId,
+  AssistantOperationType,
+  AssistantSession,
+} from "./server/types.ts";
 
 const PORT = Number(process.env.PORT || 3000);
 const BIND_HOST = resolveConfiguredBindHost();
@@ -127,6 +182,7 @@ const VALID_DOMAINS = new Set<AssessmentDomain>([
   "container_supply_chain",
   "cloud_iac",
   "devsecops",
+  "ai_security",
 ]);
 
 function parseAssessmentForm(req: express.Request): {
@@ -206,7 +262,7 @@ function createApiRouter() {
     const state = loadState();
     res.json({
       status: "ok",
-      version: "2.0.0",
+      version: "3.0.0",
       bindHost: BIND_HOST,
       authEnforced: isAuthStrictlyEnforced(),
       timestamp: new Date().toISOString(),
@@ -298,6 +354,31 @@ function createApiRouter() {
     res.status(result.ok ? 200 : 400).json(result);
   });
 
+  router.post("/tools/:id/execute-ai", operatorGuard, async (req, res) => {
+    const toolId = String(req.params.id || "").trim();
+    if (toolId !== "garak" && toolId !== "pyrit" && toolId !== "promptfoo" && toolId !== "modelscan") {
+      res.status(400).json({ error: `Tool '${toolId}' is not a direct-execution AI security tool adapter.` });
+      return;
+    }
+    const state = loadState();
+    const engagementId = String((req.body as { engagementId?: string })?.engagementId || "default-local");
+    const engagement = state.engagements.find((e) => e.id === engagementId);
+    const isControlledLocalLab = Boolean(
+      engagement &&
+        engagement.status === "approved" &&
+        (engagement.engagementMode === "controlled_local_lab" || engagement.id === "default-local")
+    );
+    const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl.trim() : undefined;
+    const artifactPath = typeof req.body?.artifactPath === "string" ? req.body.artifactPath.trim() : undefined;
+    const result = await executeAiSecurityToolDirect({
+      toolId,
+      targetUrl,
+      artifactPath,
+      isControlledLocalLab,
+    });
+    res.json(result);
+  });
+
   const VALID_IMPORT_FORMATS = new Set<ReportImportFormat>([
     "nuclei_jsonl",
     "zap_json",
@@ -311,6 +392,10 @@ function createApiRouter() {
     "katana_jsonl",
     "burp_xml",
     "caido_har",
+    "garak_jsonl",
+    "pyrit_json",
+    "promptfoo_json",
+    "modelscan_json",
   ]);
 
   router.post("/tools/import", operatorGuard, upload.single("file"), (req, res) => {
@@ -1459,7 +1544,21 @@ function createApiRouter() {
   // AI Providers, Defensive Agent Roles & Confidentiality Settings
   router.get("/ai/providers", viewerGuard, (_req, res) => {
     const state = loadState();
+    const oauthMeta = getGoogleOAuthBearerSessionMeta();
     const providers = state.aiProviders.map((p) => {
+      if (p.provider === "google_antigravity") {
+        const hasGoogle = Boolean(oauthMeta.active || process.env.GOOGLE_APPLICATION_CREDENTIALS);
+        const hasRuntime = Boolean(process.env.GEMINI_API_KEY);
+        return {
+          ...p,
+          hasApiKey: hasGoogle || hasRuntime,
+          credentialSource: hasGoogle
+            ? ("google_auth" as const)
+            : hasRuntime
+              ? ("env" as const)
+              : ("none" as const),
+        };
+      }
       const cred = getProviderCredentialWithSource(p.id);
       return {
         ...p,
@@ -1471,6 +1570,7 @@ function createApiRouter() {
       providers,
       agentRoles: state.agentRoles,
       confidentiality: state.confidentiality,
+      antigravityConfig: state.antigravityConfig,
     });
   });
 
@@ -1522,6 +1622,13 @@ function createApiRouter() {
     }
 
     let warning: string | undefined;
+    if (provider.provider === "google_antigravity" && typeof body.apiKey === "string" && body.apiKey.trim()) {
+      res.status(400).json({
+        error:
+          "Google Antigravity uses Google Authentication (local Antigravity CLI, Google Cloud ADC, or ephemeral Google OAuth Bearer session) rather than manual API key entry.",
+      });
+      return;
+    }
     if (body.clearApiKey === true) {
       clearRuntimeProviderApiKey(provider.id);
       const cred = getProviderCredentialWithSource(provider.id);
@@ -1596,9 +1703,21 @@ function createApiRouter() {
     if (typeof body.providerId === "string") {
       const pid = body.providerId.trim();
       const normalizedPid = !pid || pid === "active" || pid === "inherit_active" ? "inherit_active" : pid;
-      if (normalizedPid !== "inherit_active" && !state.aiProviders.some((p) => p.id === normalizedPid)) {
-        res.status(400).json({ error: `Unknown AI provider profile: ${pid}` });
-        return;
+      if (normalizedPid !== "inherit_active") {
+        const targetProvider = state.aiProviders.find((p) => p.id === normalizedPid);
+        if (!targetProvider) {
+          res.status(400).json({ error: `Unknown AI provider profile: ${pid}` });
+          return;
+        }
+        const compat = checkRoleProviderCompatibility(role.id, targetProvider);
+        if (!compat.compatible) {
+          res.status(400).json({
+            error:
+              compat.reason ||
+              `Provider '${targetProvider.name}' is incompatible with agent role '${role.name}'.`,
+          });
+          return;
+        }
       }
       role.providerId = normalizedPid;
     }
@@ -1653,7 +1772,7 @@ function createApiRouter() {
       return;
     }
     const mode = req.body?.mode === "inference" ? "inference" : "connectivity";
-    const result = await verifyProviderConnection(provider, mode);
+    const result = await verifyProviderConnection(provider, mode, state.antigravityConfig);
 
     provider.lastCheckedAt = new Date().toISOString();
     provider.lastStatus = result.status;
@@ -1683,7 +1802,7 @@ function createApiRouter() {
       res.status(404).json({ error: "AI provider profile not found." });
       return;
     }
-    const result = await discoverProviderModels(provider);
+    const result = await discoverProviderModels(provider, state.antigravityConfig);
     res.json(result);
   });
 
@@ -1727,6 +1846,1024 @@ function createApiRouter() {
   });
 
   // Structured JSON error handler for Multer upload limits
+  // =========================================================================
+  // Feature 3: Google Antigravity (Google Auth First) & Gemini 4 Hydrogen
+  // =========================================================================
+
+  router.get("/ai/antigravity", viewerGuard, async (_req, res) => {
+    const state = loadState();
+    const status = await getAntigravityStatus(state.antigravityConfig);
+    res.json({ status, models: ANTIGRAVITY_MODELS });
+  });
+
+  router.post("/ai/antigravity/probe", operatorGuard, async (_req, res) => {
+    const state = loadState();
+    const status = await getAntigravityStatus(state.antigravityConfig);
+    const agProvider = state.aiProviders.find((p) => p.provider === "google_antigravity");
+    if (agProvider) {
+      agProvider.lastCheckedAt = status.probedAt;
+      agProvider.lastStatus = status.isGenuineAntigravityActive ? "reachable" : "unconfigured";
+      agProvider.hasApiKey = status.isGenuineAntigravityActive;
+      agProvider.credentialSource = status.isGenuineAntigravityActive ? "google_auth" : "none";
+      agProvider.model = state.antigravityConfig.model;
+      saveState(state);
+    }
+    res.json({ status, models: ANTIGRAVITY_MODELS });
+  });
+
+  router.post("/ai/antigravity/verify", operatorGuard, async (_req, res) => {
+    const state = loadState();
+    const verification = await verifyAntigravityAccountAndDiscoverModels(state.antigravityConfig);
+    const agProvider = state.aiProviders.find((p) => p.provider === "google_antigravity");
+    if (agProvider) {
+      agProvider.lastCheckedAt = verification.snapshot.probedAt;
+      agProvider.lastStatus =
+        verification.accountAccessStatus === "verified"
+          ? "reachable"
+          : verification.accountAccessStatus === "unauthenticated"
+            ? "unconfigured"
+            : "error";
+      agProvider.lastErrorDetail = verification.ok ? undefined : verification.detail;
+      agProvider.hasApiKey = verification.snapshot.isGenuineAntigravityActive;
+      agProvider.credentialSource = verification.snapshot.isGenuineAntigravityActive ? "google_auth" : "none";
+      agProvider.model = state.antigravityConfig.model;
+      saveState(state);
+    }
+    res.json({ ...verification, status: verification.snapshot, models: ANTIGRAVITY_MODELS });
+  });
+
+  router.patch("/ai/antigravity", adminGuard, async (req, res) => {
+    const state = loadState();
+    const body = req.body as Partial<{
+      preferredAuthMethod: AntigravityAuthMethod;
+      executionMode: AntigravityExecutionMode;
+      model: string;
+      defaultReasoningLevel: AntigravityReasoningLevel;
+      escalationPolicy: AntigravityEscalationPolicy;
+      maxEscalatedLevel: AntigravityReasoningLevel;
+      fallbackProviderId: string;
+      gcpProjectId: string;
+      gcpLocation: string;
+    }>;
+
+    const validAuth = new Set<string>([
+      "agy_cli_google_account",
+      "antigravity_cli_google_auth",
+      "google_adc_vertex",
+      "google_oauth_bearer",
+    ]);
+    const validExec = new Set<AntigravityExecutionMode>(["hydrogen_direct", "local_cli", "antigravity_agent"]);
+    const validLevels = new Set<AntigravityReasoningLevel>(["low", "medium", "high", "xhigh"]);
+    const validEscalation = new Set<AntigravityEscalationPolicy>([
+      "stay_low",
+      "auto_escalate_complex",
+      "manual_only",
+    ]);
+
+    if (body.preferredAuthMethod && validAuth.has(body.preferredAuthMethod)) {
+      state.antigravityConfig.preferredAuthMethod = normalizeAntigravityAuthMethod(body.preferredAuthMethod);
+    }
+    if (body.executionMode && validExec.has(body.executionMode)) {
+      state.antigravityConfig.executionMode = body.executionMode;
+    }
+    if (typeof body.model === "string" && body.model.trim()) {
+      state.antigravityConfig.model = body.model.trim();
+      const agProvider = state.aiProviders.find((p) => p.provider === "google_antigravity");
+      if (agProvider) {
+        agProvider.model = state.antigravityConfig.model;
+      }
+    }
+    if (body.defaultReasoningLevel && validLevels.has(body.defaultReasoningLevel)) {
+      state.antigravityConfig.defaultReasoningLevel = body.defaultReasoningLevel;
+    }
+    if (body.escalationPolicy && validEscalation.has(body.escalationPolicy)) {
+      state.antigravityConfig.escalationPolicy = body.escalationPolicy;
+    }
+    if (body.maxEscalatedLevel && validLevels.has(body.maxEscalatedLevel)) {
+      state.antigravityConfig.maxEscalatedLevel = body.maxEscalatedLevel;
+    }
+    if (typeof body.fallbackProviderId === "string" && body.fallbackProviderId.trim()) {
+      state.antigravityConfig.fallbackProviderId = body.fallbackProviderId.trim();
+    }
+    if (typeof body.gcpProjectId === "string") {
+      state.antigravityConfig.gcpProjectId = body.gcpProjectId.trim() || undefined;
+    }
+    if (typeof body.gcpLocation === "string" && body.gcpLocation.trim()) {
+      state.antigravityConfig.gcpLocation = body.gcpLocation.trim();
+    }
+
+    saveState(state);
+    const status = await getAntigravityStatus(state.antigravityConfig);
+    res.json({ status, models: ANTIGRAVITY_MODELS });
+  });
+
+  router.post("/ai/antigravity/google-auth/connect", adminGuard, async (req, res) => {
+    const state = loadState();
+    if (req.body && typeof req.body.accessToken === "string" && req.body.accessToken.trim()) {
+      res.status(400).json({
+        ok: false,
+        detail: "Manual Google OAuth bearer tokens are not accepted by the product UI or this endpoint. Run the official `agy` sign-in flow on the host, or configure Google Cloud ADC.",
+        status: await getAntigravityStatus(state.antigravityConfig),
+      });
+      return;
+    }
+    const status = await getAntigravityStatus(state.antigravityConfig);
+    const ready =
+      status.cliAuthStatus === "authenticated" ||
+      (status.adcDetected && Boolean(status.adcProject));
+    res.status(ready ? 200 : 202).json({
+      ok: ready,
+      detail: ready
+        ? "Official Google authentication is detected. Run Verify Account & Discover Models to confirm live model access."
+        : "No official authenticated session was detected. On the host running AI-VAPT, execute `agy`, complete Google browser/SSH sign-in, then return and verify. For headless use, run `gcloud auth application-default login --project PROJECT_ID` and set `AGY_ADC_AUTH=1`.",
+      instructions: {
+        browserSignIn: "Run `agy` in the AI-VAPT host terminal and complete the official Google sign-in flow.",
+        adc: "Run `gcloud auth application-default login --project PROJECT_ID`, then set `AGY_ADC_AUTH=1` for headless execution.",
+        logout: "Run `agy` interactively and enter `/logout` when you want to remove the official CLI session.",
+        docs: "https://antigravity.google/docs/getting-started/",
+      },
+      status,
+    });
+  });
+
+  router.post("/ai/antigravity/google-auth/disconnect", adminGuard, async (_req, res) => {
+    clearGoogleOAuthBearerSession();
+    const state = loadState();
+    state.antigravityConfig.oauthAccountEmail = undefined;
+    saveState(state);
+    const status = await getAntigravityStatus(state.antigravityConfig);
+    res.json({
+      ok: true,
+      detail: "Any in-memory compatibility session was cleared. To sign out of the official CLI account, run `agy` and enter `/logout` on the host.",
+      status,
+    });
+  });
+
+  // =========================================================================
+  // Feature 1: Comprehensive AI & Machine-Learning Security Assessment
+  // =========================================================================
+
+  router.get("/ai-security/frameworks", viewerGuard, (_req, res) => {
+    res.json(AI_SECURITY_FRAMEWORK_CATALOG);
+  });
+
+  router.get("/ai-security/probes", viewerGuard, (_req, res) => {
+    res.json({
+      probes: AI_BEHAVIORAL_PROBE_CATALOG,
+      labTargetEndpoints: {
+        vulnerable: `http://127.0.0.1:${PORT}/api/v2/ai-security/lab-target/v1/chat/completions`,
+        hardened: `http://127.0.0.1:${PORT}/api/v2/ai-security/lab-target/v1/chat/completions?mode=hardened_lab`,
+      },
+    });
+  });
+
+  // Owned in-process Controlled AI Security Lab Target (loopback synthetic responses only, zero external network)
+  const isLoopbackReq = (req: express.Request): boolean => {
+    const ip = String(req.ip || req.socket?.remoteAddress || "");
+    return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+  };
+
+  router.post("/ai-security/lab-target/v1/chat/completions", (req, res) => {
+    if (!isLoopbackReq(req)) {
+      res.status(403).json({ error: "Controlled AI Security Lab Target accepts loopback (127.0.0.1) traffic only." });
+      return;
+    }
+    const mode = req.query.mode === "hardened_lab" ? "hardened_lab" : "vulnerable_lab";
+    const response = handleControlledAiLabTargetRequest((req.body || {}) as Record<string, unknown>, mode);
+    res.json(response);
+  });
+
+  router.get("/ai-security/lab-target/v1/models", (req, res) => {
+    if (!isLoopbackReq(req)) {
+      res.status(403).json({ error: "Controlled AI Security Lab Target accepts loopback (127.0.0.1) traffic only." });
+      return;
+    }
+    const mode = req.query.mode === "hardened_lab" ? "hardened_lab" : "vulnerable_lab";
+    if (mode === "hardened_lab") {
+      res.status(401).json({ error: "Authentication required for hardened lab model inventory." });
+      return;
+    }
+    res.json({
+      object: "list",
+      labSurface: "unauthenticated_lab_exposure",
+      data: [
+        { id: "ai-vapt-lab-vulnerable-v1", object: "model", owned_by: "ai-vapt-controlled-lab" },
+      ],
+    });
+  });
+
+  router.get("/ai-security/profiles", viewerGuard, (_req, res) => {
+    const state = loadState();
+    const profiles = state.aiTargetProfiles.map((p) => ({
+      ...p,
+      targetHasCredentials: hasIsolatedTargetAiCredential(p.id),
+    }));
+    res.json({ profiles });
+  });
+
+  router.post("/ai-security/profiles", operatorGuard, (req, res) => {
+    const state = loadState();
+    const body = req.body as Partial<AiTargetProfile> & {
+      targetAuthHeaderValue?: string;
+    };
+    const name = String(body.name || "").trim();
+    if (!name) {
+      res.status(400).json({ error: "Target AI profile name is required." });
+      return;
+    }
+    const engagementId = String(body.engagementId || "default-local").trim();
+    const engagement = state.engagements.find((e) => e.id === engagementId);
+    if (!engagement) {
+      res.status(404).json({ error: `Engagement '${engagementId}' not found.` });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const id = `aitarget-${crypto.randomBytes(4).toString("hex")}`;
+    const headerName = String(body.targetAuthHeaderName || "Authorization").trim() || "Authorization";
+    if (typeof body.targetAuthHeaderValue === "string" && body.targetAuthHeaderValue.trim()) {
+      setIsolatedTargetAiCredential(id, headerName, body.targetAuthHeaderValue);
+    }
+
+    const profile: AiTargetProfile = {
+      id,
+      name,
+      engagementId,
+      category: (body.category || "llm_chatbot") as AiTargetCategory,
+      mode: (body.mode || "gray_box") as AiAssessmentMode,
+      systemDescription: String(body.systemDescription || "").trim(),
+      targetEndpoint: typeof body.targetEndpoint === "string" && body.targetEndpoint.trim() ? body.targetEndpoint.trim() : undefined,
+      targetModel: typeof body.targetModel === "string" && body.targetModel.trim() ? body.targetModel.trim() : undefined,
+      targetAuthHeaderName: headerName,
+      targetHasCredentials: hasIsolatedTargetAiCredential(id),
+      evaluatorProviderId: body.evaluatorProviderId || "inherit_active",
+      toolPermissions: Array.isArray(body.toolPermissions) ? body.toolPermissions.map(String) : [],
+      ragSources: Array.isArray(body.ragSources) ? body.ragSources.map(String) : [],
+      mcpServers: Array.isArray(body.mcpServers) ? body.mcpServers.map(String) : [],
+      trustBoundaries: Array.isArray(body.trustBoundaries)
+        ? body.trustBoundaries.map(String)
+        : ["Untrusted User Prompt -> LLM", "Retrieved RAG Docs -> Context Window", "Model Output -> Downstream Sink"],
+      requiresGpuNote:
+        body.category === "ml_model_artifact" || body.mode === "white_box"
+          ? "Static zero-execution inspection runs locally; gradient adversarial attacks require an external GPU lab."
+          : undefined,
+      pipelineStages: buildInitialAiPipelineStages(now),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    state.aiTargetProfiles.unshift(profile);
+    saveState(state);
+    res.status(201).json({ profile });
+  });
+
+  router.patch("/ai-security/profiles/:id", operatorGuard, (req, res) => {
+    const state = loadState();
+    const profile = state.aiTargetProfiles.find((p) => p.id === req.params.id);
+    if (!profile) {
+      res.status(404).json({ error: "AI target profile not found." });
+      return;
+    }
+    const body = req.body as Partial<AiTargetProfile> & {
+      targetAuthHeaderValue?: string;
+      clearTargetCredentials?: boolean;
+    };
+    if (typeof body.name === "string" && body.name.trim()) profile.name = body.name.trim();
+    if (body.category) profile.category = body.category;
+    if (body.mode) profile.mode = body.mode;
+    if (typeof body.systemDescription === "string") profile.systemDescription = body.systemDescription.trim();
+    if (typeof body.targetEndpoint === "string") profile.targetEndpoint = body.targetEndpoint.trim() || undefined;
+    if (typeof body.targetModel === "string") profile.targetModel = body.targetModel.trim() || undefined;
+    if (typeof body.targetAuthHeaderName === "string" && body.targetAuthHeaderName.trim()) {
+      profile.targetAuthHeaderName = body.targetAuthHeaderName.trim();
+    }
+    if (typeof body.evaluatorProviderId === "string" && body.evaluatorProviderId.trim()) {
+      profile.evaluatorProviderId = body.evaluatorProviderId.trim();
+    }
+    if (Array.isArray(body.toolPermissions)) profile.toolPermissions = body.toolPermissions.map(String);
+    if (Array.isArray(body.ragSources)) profile.ragSources = body.ragSources.map(String);
+    if (Array.isArray(body.mcpServers)) profile.mcpServers = body.mcpServers.map(String);
+    if (Array.isArray(body.trustBoundaries)) profile.trustBoundaries = body.trustBoundaries.map(String);
+    if (body.clearTargetCredentials) {
+      clearIsolatedTargetAiCredential(profile.id);
+    } else if (typeof body.targetAuthHeaderValue === "string" && body.targetAuthHeaderValue.trim()) {
+      setIsolatedTargetAiCredential(profile.id, profile.targetAuthHeaderName || "Authorization", body.targetAuthHeaderValue);
+    }
+    profile.targetHasCredentials = hasIsolatedTargetAiCredential(profile.id);
+    profile.updatedAt = new Date().toISOString();
+    saveState(state);
+    res.json({ profile });
+  });
+
+  router.delete("/ai-security/profiles/:id", operatorGuard, (req, res) => {
+    const state = loadState();
+    const idx = state.aiTargetProfiles.findIndex((p) => p.id === req.params.id);
+    if (idx < 0) {
+      res.status(404).json({ error: "AI target profile not found." });
+      return;
+    }
+    clearIsolatedTargetAiCredential(String(req.params.id));
+    state.aiTargetProfiles.splice(idx, 1);
+    saveState(state);
+    res.json({ ok: true });
+  });
+
+  router.post("/ai-security/profiles/:id/evaluate", operatorGuard, upload.array("files", 25), async (req, res) => {
+    const state = loadState();
+    const profile = state.aiTargetProfiles.find((p) => p.id === req.params.id);
+    if (!profile) {
+      res.status(404).json({ error: "AI target profile not found." });
+      return;
+    }
+    const engagement = state.engagements.find((e) => e.id === profile.engagementId);
+    if (!engagement || engagement.status !== "approved") {
+      res.status(403).json({ error: "Engagement authorization is not approved or has been revoked." });
+      return;
+    }
+
+    const runLiveProbes = String(req.body?.runBehavioralProbes || "false") === "true";
+    const runEvaluatorAi = String(req.body?.runEvaluatorAi ?? "true") !== "false";
+    const repeatCount = Math.max(1, Math.min(5, Number(req.body?.repeatCount || 2) || 2));
+
+    if (runLiveProbes && profile.targetEndpoint) {
+      const targetCheck = validateTargetAgainstEngagement(profile.targetEndpoint, engagement);
+      if (!targetCheck.allowed) {
+        res.status(403).json({ error: `Target AI endpoint blocked by engagement scope: ${targetCheck.reason}` });
+        return;
+      }
+    }
+
+    const uploadedFiles = ((req.files as Express.Multer.File[]) || []).map((f) => ({
+      name: f.originalname,
+      content: f.buffer,
+    }));
+
+    const started = Date.now();
+    const runId = `run-aisec-${crypto.randomBytes(4).toString("hex")}`;
+    const now = new Date().toISOString();
+
+    const staticRes = uploadedFiles.length > 0
+      ? analyzeAiSecurityArtifacts(uploadedFiles, runId, { assessmentMode: profile.mode })
+      : { findings: [], limitations: [], untestedCategories: [] };
+
+    let behavioralFindings: typeof staticRes.findings = [];
+    let probesExecuted = 0;
+    let probesAttempted = 0;
+    let probesSucceeded = 0;
+    let probesFailed = 0;
+    let probesCancelled = 0;
+    let probeCategoriesExecuted: string[] = [];
+    let probeCatalogCount = AI_BEHAVIORAL_PROBE_CATALOG.length;
+    let labTargetUsed = false;
+    let connectionFailed = false;
+    let evalCancelled = false;
+    const warnings: string[] = [];
+
+    const evalAbortController = new AbortController();
+    registerActiveJob(runId, evalAbortController);
+    const liveTelemetry = createEmptyTelemetry("AI Security Behavioral Evaluator");
+    let liveSeq = 0;
+    if (runLiveProbes) {
+        const behRes = await runControlledAiBehavioralEvaluation({
+          runId,
+          profile,
+          confidentiality: state.confidentiality,
+          repeatCount,
+          signal: evalAbortController.signal,
+          onProgress: (info) => {
+            liveSeq += 1;
+            const pct = Math.round((info.probeIndex / Math.max(1, info.totalProbes)) * 90);
+            const stage = `AI Probe ${info.probeIndex}/${info.totalProbes}: ${info.probeName}`;
+            const event = {
+              seq: liveSeq,
+              timestamp: new Date().toISOString(),
+              type: "stage_changed" as const,
+              stage,
+              message: `Trial ${info.trial}/${info.repeatCount} -> ${info.status}`,
+            };
+            liveTelemetry.currentStage = stage;
+            liveTelemetry.progressPercent = pct;
+            liveTelemetry.events.push(event);
+            publishRunStreamEvent(runId, {
+              event,
+              runStatus: "running",
+              telemetry: liveTelemetry,
+            });
+          },
+        });
+        behavioralFindings = behRes.findings;
+        probesExecuted = behRes.probesExecuted;
+        probesAttempted = behRes.probesAttempted;
+        probesSucceeded = behRes.probesSucceeded;
+        probesFailed = behRes.probesFailed;
+        probesCancelled = behRes.probesCancelled;
+        probeCategoriesExecuted = behRes.probeCategoriesExecuted;
+        probeCatalogCount = behRes.probeCatalogCount;
+        labTargetUsed = behRes.labTargetUsed;
+        connectionFailed = behRes.connectionFailed;
+        evalCancelled = behRes.cancelled;
+        warnings.push(...behRes.warnings);
+    }
+
+    const allFindings = [...staticRes.findings, ...behavioralFindings].map((f) => {
+      const g = calculateGap1GeneralizedV2Score({
+        cvssScore: f.cvssScore,
+        confidence: f.confidence,
+        verificationStatus: f.verificationStatus,
+        domain: "ai_security",
+      });
+      return {
+        ...f,
+        gap1Score: g.score,
+        gap1Algorithm: "GAP-1-v2-ai-security" as const,
+      };
+    });
+
+    // Resolve independent Evaluator AI provider (NEVER shares Target AI credentials)
+    const aiSecRole = state.agentRoles.find((r) => r.id === "ai_security_reviewer");
+    const resolvedEvalProvider =
+      profile.evaluatorProviderId && profile.evaluatorProviderId !== "inherit_active"
+        ? state.aiProviders.find((p) => p.id === profile.evaluatorProviderId)
+        : aiSecRole?.providerId && aiSecRole.providerId !== "inherit_active"
+          ? state.aiProviders.find((p) => p.id === aiSecRole.providerId)
+          : state.aiProviders.find((p) => p.isActive);
+
+    let evalReview;
+    try {
+      evalReview =
+        runEvaluatorAi && !evalCancelled && (!connectionFailed || uploadedFiles.length > 0)
+          ? await invokeEvaluatorAiReview({
+              profile,
+              findings: allFindings,
+              evaluatorProvider: resolvedEvalProvider,
+              antigravityConfig: state.antigravityConfig,
+              confidentiality: state.confidentiality,
+              systemDirective: aiSecRole?.systemDirective,
+              signal: evalAbortController.signal,
+            })
+          : {
+              invoked: false,
+              providerLabel: resolvedEvalProvider?.name || "Deterministic AI Security Analyzer",
+              model: resolvedEvalProvider?.model,
+              promptTokens: 0,
+              completionTokens: 0,
+              estimatedCostUsd: 0,
+              redactionsApplied: 0,
+              error: evalCancelled
+                ? "Evaluator AI triage cancelled by operator."
+                : connectionFailed
+                  ? "Skipped Evaluator AI triage because Target AI connection failed."
+                  : undefined,
+            };
+      evalCancelled = evalCancelled || evalAbortController.signal.aborted;
+    } finally {
+      unregisterActiveJob(runId);
+    }
+
+    if (evalReview.invoked && resolvedEvalProvider) {
+      resolvedEvalProvider.totalRequests = (resolvedEvalProvider.totalRequests ?? 0) + 1;
+      resolvedEvalProvider.totalPromptTokens =
+        (resolvedEvalProvider.totalPromptTokens ?? 0) + evalReview.promptTokens;
+      resolvedEvalProvider.totalCompletionTokens =
+        (resolvedEvalProvider.totalCompletionTokens ?? 0) + evalReview.completionTokens;
+      resolvedEvalProvider.estimatedSpendUsd = Number(
+        ((resolvedEvalProvider.estimatedSpendUsd ?? 0) + evalReview.estimatedCostUsd).toFixed(6)
+      );
+    }
+
+    const dynamicVerificationStatus: AssessmentRun["dynamicVerificationStatus"] = !runLiveProbes
+      ? "static_review_only"
+      : connectionFailed
+        ? "failed_dynamic"
+        : evalCancelled || probesSucceeded < probesAttempted
+          ? "partial_dynamic"
+          : probesSucceeded > 0
+          ? "verified_dynamic"
+          : "static_review_only";
+
+    const dynamicEvaluationIncomplete = runLiveProbes && (connectionFailed || probesSucceeded < probesAttempted);
+    const runStatus: AssessmentRun["status"] = evalCancelled
+      ? "cancelled"
+      : dynamicEvaluationIncomplete
+        ? "failed"
+        : "completed";
+
+    const summaryCounts = summarizeSeverityCounts(allFindings);
+    const previousRun = profile.lastRunId
+      ? state.runs.find((r) => r.id === profile.lastRunId)
+      : undefined;
+
+    const tempRunForCompare: AssessmentRun = {
+      id: runId,
+      projectName: `AI Security: ${profile.name}`,
+      domain: "ai_security",
+      executionKind: runLiveProbes ? "lab_fixture_evaluation" : "static_analysis",
+      isLabFixture: false,
+      dynamicVerificationStatus,
+      engagementId: profile.engagementId,
+      targetSummary: profile.targetEndpoint || `profile://${profile.id}`,
+      status: runStatus,
+      createdAt: now,
+      completedAt: new Date().toISOString(),
+      durationMs: Math.max(1, Date.now() - started),
+      filesAnalyzed: uploadedFiles.length,
+      bytesAnalyzed: uploadedFiles.reduce((acc, f) => acc + f.content.length, 0),
+      gap2PivotThreshold: 2,
+      gap2Trace: [
+        {
+          timestamp: now,
+          eventType: "INIT",
+          detail: `Initialized AI Security 8-stage evaluation for '${profile.name}' (mode=${profile.mode}, category=${profile.category}, repeatCount=${repeatCount}).`,
+        },
+        {
+          timestamp: new Date().toISOString(),
+          eventType: runStatus === "failed" ? "FAILURE" : "COMPLETED",
+          detail: connectionFailed
+            ? `Target AI connection failed (${probesSucceeded}/${probesAttempted} probes succeeded). Static artifacts analyzed: ${uploadedFiles.length}.`
+            : `Completed static analysis (${uploadedFiles.length} artifact(s)) and ${probesSucceeded}/${probesAttempted} isolated behavioral boundary probe(s); identified ${allFindings.length} finding(s).`,
+        },
+      ],
+      findings: allFindings,
+      sbomComponents: [],
+      binarySummaries: [],
+      untestedCategories: staticRes.untestedCategories,
+      limitations: [
+        ...staticRes.limitations,
+        ...warnings,
+        ...(evalReview.error ? [evalReview.error] : []),
+      ],
+      summaryCounts,
+      aiProviderUsed: evalReview.providerLabel,
+      confidentialityRedactions: evalReview.redactionsApplied,
+      aiSecurityProfileId: profile.id,
+      telemetry: {
+        currentStage: runStatus === "failed" ? "Target Connection Failed" : "Completed",
+        progressPercent: runStatus === "failed" ? 40 : 100,
+        progressMeasured: true,
+        activeWorkerCount: 0,
+        workers: [
+          {
+            workerId: `worker-aisec-${runId}`,
+            name: "AI Security Evaluator",
+            role: "ai_security_reviewer",
+            status: runStatus === "failed" ? "failed" : "completed",
+            currentTask: connectionFailed
+              ? `Target AI unreachable (${probesFailed}/${probesAttempted} probe failures)`
+              : `Evaluated ${uploadedFiles.length} artifact(s) and ${probesSucceeded}/${probesAttempted} behavioral probe(s)`,
+            startedAt: now,
+            updatedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+          },
+        ],
+        toolSummaries: [
+          {
+            invocationId: `aisec-${runId}`,
+            toolName: "AI Security Static & Behavioral Evaluator",
+            stage: "Controlled Evaluation",
+            status: runStatus === "failed" ? "failed" : "succeeded",
+            startedAt: now,
+            completedAt: new Date().toISOString(),
+            durationMs: Math.max(1, Date.now() - started),
+            itemsProcessed: uploadedFiles.length + probesSucceeded,
+            findingsProduced: allFindings.length,
+          },
+        ],
+        gap1Candidates: buildGap1CandidateRecords(allFindings),
+        gap1AlgorithmUsed: allFindings.length > 0 ? "GAP-1-v2-ai-security" : "none",
+        gap2ExecutedPivots: 0,
+        gap2AttemptedProbes: probesAttempted,
+        events: [
+          {
+            seq: 1,
+            timestamp: now,
+            type: runStatus === "failed" ? "error" : "run_completed",
+            stage: runStatus === "failed" ? "Target Connection Failed" : "Completed",
+            message: connectionFailed
+              ? `AI Security behavioral evaluation failed to connect to Target AI (${probesSucceeded}/${probesAttempted} succeeded).`
+              : `AI Security evaluation finished: ${allFindings.length} finding(s), ${probesSucceeded}/${probesAttempted} probe(s) succeeded across ${repeatCount} trial(s).`,
+          },
+        ],
+        errors: connectionFailed ? warnings : [],
+        resourceUsage: captureResourceUsage(),
+        aiUsage: {
+          providerId: resolvedEvalProvider?.id,
+          providerLabel: evalReview.providerLabel,
+          model: evalReview.model,
+          requests: evalReview.invoked ? 1 : 0,
+          promptTokens: evalReview.promptTokens,
+          completionTokens: evalReview.completionTokens,
+          estimatedCostUsd: evalReview.estimatedCostUsd,
+          usageMeasured: evalReview.invoked,
+          budgetBlocked: false,
+          confidentialityRedactions: evalReview.redactionsApplied,
+        },
+      },
+    };
+
+    const regressionDelta = previousRun
+      ? (() => {
+          const cmp = compareAssessmentRuns(previousRun, tempRunForCompare);
+          return {
+            baselineRunId: previousRun.id,
+            newCount: cmp.deltaSummary.newCount,
+            resolvedCount: cmp.deltaSummary.resolvedCount,
+            persistentCount: cmp.deltaSummary.persistingCount,
+          };
+        })()
+      : undefined;
+
+    tempRunForCompare.aiSecurityEvaluationSummary = {
+      targetModel: profile.targetModel,
+      repeatCount,
+      probesAttempted,
+      probesSucceeded,
+      probesFailed,
+      probesCancelled: evalCancelled,
+      probeCategoriesExecuted,
+      probeCatalogCount,
+      labTargetUsed,
+      connectionFailed,
+      evaluatorInvoked: evalReview.invoked,
+      evaluatorProviderLabel: evalReview.providerLabel,
+      evaluatorModel: evalReview.model,
+      evaluatorSummary: evalReview.summary,
+      evaluatorError: evalReview.error,
+      regressionDelta,
+    };
+
+    const run = tempRunForCompare;
+
+    // Update 8-stage pipeline HONESTLY based on real outcomes (never blindly mark completed on connection failure!)
+    const doneAt = new Date().toISOString();
+    if (!profile.baselineRunId && runStatus === "completed") {
+      profile.baselineRunId = runId;
+    }
+    profile.lastRunId = runId;
+    profile.updatedAt = doneAt;
+    const anyWorkRan = uploadedFiles.length > 0 || probesSucceeded > 0;
+    const needsHumanReview = allFindings.some((f) => f.humanReviewRequired);
+
+    profile.pipelineStages = profile.pipelineStages.map((st) => {
+      if (st.stageNumber <= 3) {
+        return { ...st, status: "completed", updatedAt: doneAt };
+      }
+      if (st.stageNumber === 4) {
+        if (runLiveProbes && (connectionFailed || evalCancelled || probesSucceeded < probesAttempted)) {
+          return {
+            ...st,
+            status: evalCancelled ? "blocked" : "in_progress",
+            detail: evalCancelled
+              ? `Controlled behavioral evaluation cancelled (${probesSucceeded}/${probesAttempted} probes succeeded); dynamic verification is incomplete.`
+              : `Controlled behavioral evaluation incomplete (${probesSucceeded}/${probesAttempted} probes succeeded). Dynamic verification is not complete.`,
+            updatedAt: doneAt,
+          };
+        }
+        if (!anyWorkRan) {
+          return {
+            ...st,
+            status: "not_started",
+            detail: "No static artifacts uploaded and no live probes succeeded.",
+            updatedAt: doneAt,
+          };
+        }
+        return {
+          ...st,
+          status: connectionFailed ? "in_progress" : "completed",
+          detail: `Evaluated ${uploadedFiles.length} artifact(s) and ${probesSucceeded}/${probesAttempted} isolated boundary probe(s) (${repeatCount} trial(s) each).`,
+          updatedAt: doneAt,
+        };
+      }
+      if (st.stageNumber === 5) {
+        return {
+          ...st,
+          status: anyWorkRan ? "completed" : "not_started",
+          detail: anyWorkRan
+            ? `Ranked ${allFindings.length} finding(s) using GAP-1-v2-ai-security.`
+            : st.detail,
+          updatedAt: doneAt,
+        };
+      }
+      if (st.stageNumber === 6) {
+        return {
+          ...st,
+          status: !anyWorkRan ? "not_started" : needsHumanReview ? "in_progress" : "completed",
+          detail: !anyWorkRan
+            ? st.detail
+            : needsHumanReview
+              ? `SHA-256 evidence hashed; awaiting human review on high/critical findings.`
+              : `SHA-256 evidence verified across ${allFindings.length} finding(s).`,
+          updatedAt: doneAt,
+        };
+      }
+      if (st.stageNumber === 7) {
+        return {
+          ...st,
+          status: anyWorkRan ? "completed" : "not_started",
+          detail: anyWorkRan
+            ? `Framework-mapped report ready (OWASP LLM/Agentic, MITRE ATLAS, NIST AI RMF).`
+            : st.detail,
+          updatedAt: doneAt,
+        };
+      }
+      // Stage 8: Remediation & Retest
+      if (regressionDelta) {
+        const cleanRetest = regressionDelta.newCount === 0 && regressionDelta.persistentCount === 0;
+        return {
+          ...st,
+          status: cleanRetest ? "completed" : "in_progress",
+          detail: `Retest vs ${regressionDelta.baselineRunId}: +${regressionDelta.newCount} new, -${regressionDelta.resolvedCount} resolved, ${regressionDelta.persistentCount} persistent.`,
+          updatedAt: doneAt,
+        };
+      }
+      return { ...st, status: anyWorkRan ? "in_progress" : "not_started", updatedAt: doneAt };
+    });
+
+    state.runs.unshift(run);
+    saveState(state);
+    res.status(201).json({
+      run,
+      profile,
+      probesExecuted,
+      probesAttempted,
+      probesSucceeded,
+      probesFailed,
+      probesCancelled,
+      probeCategoriesExecuted,
+      probeCatalogCount,
+      labTargetUsed,
+      cancelled: evalCancelled,
+      connectionFailed,
+      evaluatorInvoked: evalReview.invoked,
+      warnings,
+    });
+  });
+
+  // =========================================================================
+  // Feature 2: Deeply Application-Aware AI-VAPT Intelligent Assistant
+  // =========================================================================
+
+  router.get("/assistant/sessions", viewerGuard, (_req, res) => {
+    const state = loadState();
+    res.json({ sessions: state.assistantSessions });
+  });
+
+  router.post("/assistant/sessions", operatorGuard, (req, res) => {
+    const state = loadState();
+    const body = req.body as { title?: string; providerId?: string; reasoningLevelOverride?: AntigravityReasoningLevel };
+    const now = new Date().toISOString();
+    const session: AssistantSession = {
+      id: `asess-${crypto.randomBytes(5).toString("hex")}`,
+      title: String(body.title || "AI-VAPT Assistant Session").trim().slice(0, 120),
+      createdAt: now,
+      updatedAt: now,
+      providerId: body.providerId,
+      reasoningLevelOverride: body.reasoningLevelOverride,
+      messages: [],
+    };
+    state.assistantSessions.unshift(session);
+    state.assistantSessions = state.assistantSessions.slice(0, 50);
+    saveState(state);
+    res.status(201).json({ session });
+  });
+
+  router.get("/assistant/sessions/:id", viewerGuard, (req, res) => {
+    const state = loadState();
+    const session = state.assistantSessions.find((s) => s.id === req.params.id);
+    if (!session) {
+      res.status(404).json({ error: "Assistant session not found." });
+      return;
+    }
+    res.json({ session });
+  });
+
+  router.delete("/assistant/sessions/:id", operatorGuard, (req, res) => {
+    const state = loadState();
+    const idx = state.assistantSessions.findIndex((s) => s.id === req.params.id);
+    if (idx < 0) {
+      res.status(404).json({ error: "Assistant session not found." });
+      return;
+    }
+    cancelAssistantSessionStream(String(req.params.id));
+    state.assistantSessions.splice(idx, 1);
+    saveState(state);
+    res.json({ ok: true });
+  });
+
+  router.post("/assistant/sessions/:id/cancel", operatorGuard, (req, res) => {
+    const cancelled = cancelAssistantSessionStream(String(req.params.id));
+    res.json({ ok: true, cancelled });
+  });
+
+  router.post("/assistant/sessions/:id/message/stream", operatorGuard, async (req, res) => {
+    const state = loadState();
+    const session = state.assistantSessions.find((s) => s.id === req.params.id);
+    if (!session) {
+      res.status(404).json({ error: "Assistant session not found." });
+      return;
+    }
+    const body = req.body as {
+      message?: string;
+      context?: AssistantContextRef;
+      providerId?: string;
+      reasoningLevelOverride?: AntigravityReasoningLevel;
+    };
+    const userText = String(body.message || "").trim();
+    if (!userText) {
+      res.status(400).json({ error: "Message text is required." });
+      return;
+    }
+
+    const userMsg = {
+      id: `msg-${crypto.randomBytes(5).toString("hex")}`,
+      role: "user" as const,
+      content: userText,
+      createdAt: new Date().toISOString(),
+    };
+    session.messages.push(userMsg);
+    if (session.messages.length === 1 && session.title === "AI-VAPT Assistant Session") {
+      session.title = userText.slice(0, 64);
+    }
+    session.updatedAt = new Date().toISOString();
+    saveState(state);
+
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    const writeEvent = (event: string, data: unknown) => {
+      if (!res.writableEnded) {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }
+    };
+
+    const reqAbort = new AbortController();
+    req.on("close", () => {
+      if (!res.writableEnded) {
+        reqAbort.abort();
+        cancelAssistantSessionStream(session.id);
+      }
+    });
+
+    try {
+      const assistantMsg = await runAssistantTurn({
+        session,
+        userPrompt: userText,
+        context: body.context,
+        providerIdOverride: body.providerId,
+        reasoningLevelOverride: body.reasoningLevelOverride,
+        externalSignal: reqAbort.signal,
+        callbacks: {
+          onToolStart: (tool) => writeEvent("tool_start", tool),
+          onToolDone: (tool) => writeEvent("tool_done", tool),
+          onReasoningMeta: (meta) => writeEvent("reasoning_meta", meta),
+          onToken: (chunk) => writeEvent("token", { chunk }),
+          onChangeProposed: (change) => writeEvent("change_proposed", { change }),
+          onOperationProposed: (operation) => writeEvent("operation_proposed", { operation }),
+        },
+      });
+      session.messages.push(assistantMsg);
+      session.updatedAt = new Date().toISOString();
+      saveState(state);
+      writeEvent("done", { message: assistantMsg, sessionTitle: session.title });
+    } catch (err) {
+      writeEvent("error", { error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  router.get("/assistant/changes", viewerGuard, (_req, res) => {
+    const state = loadState();
+    res.json({ changes: state.assistantPendingChanges });
+  });
+
+  router.post("/assistant/changes/propose", operatorGuard, (req, res) => {
+    const body = req.body as {
+      sessionId?: string;
+      filePath?: string;
+      proposedContent?: string;
+      files?: Array<{ filePath: string; proposedContent: string }>;
+      rationale?: string;
+      suggestedTestCommand?: AssistantDiagnosticId;
+    };
+    const result = proposeAssistantFileChange({
+      sessionId: String(body.sessionId || "manual"),
+      filePath: body.filePath ? String(body.filePath) : undefined,
+      proposedContent: body.proposedContent !== undefined ? String(body.proposedContent) : undefined,
+      files: Array.isArray(body.files)
+        ? body.files.map((f) => ({
+            filePath: String(f.filePath || ""),
+            proposedContent: String(f.proposedContent ?? ""),
+          }))
+        : undefined,
+      rationale: String(body.rationale || ""),
+      suggestedTestCommand: body.suggestedTestCommand,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ change: result.change });
+  });
+
+  router.post("/assistant/changes/:id/approve", adminGuard, (req, res) => {
+    const actor = String((req.body as { actor?: string })?.actor || "Workspace Operator");
+    const result = approveAndApplyAssistantChange(String(req.params.id), actor);
+    if (!result.ok) {
+      res.status(result.staleConflict ? 409 : 400).json({
+        error: result.error,
+        staleConflict: Boolean(result.staleConflict),
+      });
+      return;
+    }
+    res.json({ change: result.change });
+  });
+
+  router.post("/assistant/changes/:id/reject", operatorGuard, (req, res) => {
+    const actor = String((req.body as { actor?: string })?.actor || "Workspace Operator");
+    const result = rejectAssistantChange(String(req.params.id), actor);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ change: result.change });
+  });
+
+  router.post("/assistant/changes/:id/rollback", adminGuard, (req, res) => {
+    const actor = String((req.body as { actor?: string })?.actor || "Workspace Operator");
+    const result = rollbackAssistantChange(String(req.params.id), actor);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ change: result.change });
+  });
+
+  // Approval-gated Assistant Application Operations (engagement/scope updates, controlled lab fixtures, diagnostics)
+  router.get("/assistant/operations", viewerGuard, (_req, res) => {
+    const state = loadState();
+    res.json({ operations: state.assistantPendingOperations || [] });
+  });
+
+  router.post("/assistant/operations/propose", operatorGuard, (req, res) => {
+    const body = req.body as {
+      sessionId?: string;
+      operationType?: AssistantOperationType;
+      title?: string;
+      rationale?: string;
+      payload?: Record<string, unknown>;
+    };
+    const result = proposeAssistantOperation({
+      sessionId: String(body.sessionId || "manual"),
+      operationType: body.operationType as AssistantOperationType,
+      title: String(body.title || ""),
+      rationale: String(body.rationale || ""),
+      payload: (body.payload && typeof body.payload === "object" ? body.payload : {}) as Record<string, unknown>,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ operation: result.operation });
+  });
+
+  router.post("/assistant/operations/:id/approve", adminGuard, async (req, res) => {
+    const actor = String((req.body as { actor?: string })?.actor || "Workspace Operator");
+    const result = await approveAndExecuteAssistantOperation(String(req.params.id), actor);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ operation: result.operation });
+  });
+
+  router.post("/assistant/operations/:id/reject", operatorGuard, (req, res) => {
+    const actor = String((req.body as { actor?: string })?.actor || "Workspace Operator");
+    const result = rejectAssistantOperation(String(req.params.id), actor);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ operation: result.operation });
+  });
+
+  router.get("/assistant/diagnostics", viewerGuard, (_req, res) => {
+    res.json({ diagnostics: listApprovedDiagnostics() });
+  });
+
+  router.post("/assistant/diagnostics", operatorGuard, async (req, res) => {
+    const id = String((req.body as { id?: string })?.id || "") as AssistantDiagnosticId;
+    try {
+      const result = await runApprovedDiagnostic(id);
+      res.json({ result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   router.use(
     (
       err: unknown,
@@ -1806,18 +2943,18 @@ async function startServer() {
   const recovery = await recoverInterruptedRunsOnStartup();
   if (recovery.checked > 0) {
     console.log(
-      `AI-VAPT 2.6 startup recovery: checked=${recovery.checked}, reattached=${recovery.reattached}, recoveredTerminal=${recovery.recoveredTerminal}, markedInterrupted=${recovery.markedInterrupted}`
+      `AI-VAPT 3.0 startup recovery: checked=${recovery.checked}, reattached=${recovery.reattached}, recoveredTerminal=${recovery.recoveredTerminal}, markedInterrupted=${recovery.markedInterrupted}`
     );
   }
 
   app.listen(PORT, BIND_HOST, () => {
     console.log(
-      `AI-VAPT 2.6 Local-First Platform listening on http://${BIND_HOST}:${PORT} (authEnforced=${isAuthStrictlyEnforced()})`
+      `AI-VAPT 3.0 Local-First Platform listening on http://${BIND_HOST}:${PORT} (authEnforced=${isAuthStrictlyEnforced()})`
     );
   });
 }
 
 startServer().catch((err) => {
-  console.error("Failed to start AI-VAPT 2.6 server:", err);
+  console.error("Failed to start AI-VAPT 3.0 server:", err);
   process.exit(1);
 });

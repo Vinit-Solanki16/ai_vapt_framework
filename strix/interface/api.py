@@ -696,17 +696,11 @@ def extract_authoritative_agent_hierarchy(
                 parent_id = parent_of.get(aid) if isinstance(parent_of, dict) else None
                 nodes_by_id[aid] = {
                     "id": aid,
-                    "name": str(
-                        names.get(aid) if isinstance(names, dict) and names.get(aid) else aid
-                    ),
+                    "name": str(names.get(aid) if isinstance(names, dict) and names.get(aid) else aid),
                     "parent_id": str(parent_id) if parent_id else None,
                     "status": str(status or "unknown"),
-                    "task": str(tasks.get(aid))
-                    if isinstance(tasks, dict) and tasks.get(aid)
-                    else None,
-                    "error": str(errors.get(aid))
-                    if isinstance(errors, dict) and errors.get(aid)
-                    else None,
+                    "task": str(tasks.get(aid)) if isinstance(tasks, dict) and tasks.get(aid) else None,
+                    "error": str(errors.get(aid)) if isinstance(errors, dict) and errors.get(aid) else None,
                     "source": "agents_json",
                 }
                 if parent_id:
@@ -7255,9 +7249,7 @@ async def create_run(
         validated_engagement_id = scope_res.engagement_id or req.engagement_id or "default-local"
         bound_engagement = get_engagement(validated_engagement_id)
         for extra_host in getattr(req, "additional_authorized_hosts", []) or []:
-            ok_extra, reason_extra = validate_additional_authorized_host(
-                extra_host, bound_engagement
-            )
+            ok_extra, reason_extra = validate_additional_authorized_host(extra_host, bound_engagement)
             if not ok_extra:
                 raise HTTPException(
                     status_code=403,
@@ -7503,14 +7495,14 @@ def _terminate_run_process(run_id: str, timeout: float = 3.0) -> tuple[bool, str
     global _CURRENT_ACTIVE_RUN_ID
     proc = _ACTIVE_PROCESSES.get(run_id)
     if proc is None:
-        if run_id == _CURRENT_ACTIVE_RUN_ID:
+        if _CURRENT_ACTIVE_RUN_ID == run_id:
             _CURRENT_ACTIVE_RUN_ID = None
         return (True, "No active subprocess tracked for run.")
 
     exit_code = proc.poll()
     if exit_code is not None:
         _ACTIVE_PROCESSES.pop(run_id, None)
-        if run_id == _CURRENT_ACTIVE_RUN_ID:
+        if _CURRENT_ACTIVE_RUN_ID == run_id:
             _CURRENT_ACTIVE_RUN_ID = None
         return (True, f"Worker process already exited (code={exit_code}).")
 
@@ -7530,13 +7522,11 @@ def _terminate_run_process(run_id: str, timeout: float = 3.0) -> tuple[bool, str
     final_poll = proc.poll()
     if final_poll is None:
         pid = getattr(proc, "pid", "unknown")
-        err_msg = (
-            "; ".join(errors) if errors else "process remained alive after SIGTERM and SIGKILL"
-        )
+        err_msg = "; ".join(errors) if errors else "process remained alive after SIGTERM and SIGKILL"
         return (False, f"Worker process (pid={pid}) failed to terminate: {err_msg}")
 
     _ACTIVE_PROCESSES.pop(run_id, None)
-    if run_id == _CURRENT_ACTIVE_RUN_ID:
+    if _CURRENT_ACTIVE_RUN_ID == run_id:
         _CURRENT_ACTIVE_RUN_ID = None
     return (True, f"Worker process terminated (exit={final_poll}).")
 
@@ -7590,11 +7580,7 @@ async def stop_run(
         }
     )
     _save_run_to_disk(run)
-    return {
-        "status": "ok",
-        "terminated": True,
-        "message": f"Run {run_id} stopped successfully ({term_detail})",
-    }
+    return {"status": "ok", "terminated": True, "message": f"Run {run_id} stopped successfully ({term_detail})"}
 
 
 @app.get("/runs")
@@ -7710,13 +7696,7 @@ async def resume_run(
     # Re-validate target and additional hosts against current engagement authorization before resuming
     resume_target = run.get("target_url")
     resume_engagement_id = run.get("engagement_id") or "default-local"
-    if resume_target and run.get("mode") in (
-        "web",
-        "autonomous",
-        "web_controlled",
-        "lightweight",
-        "in_process",
-    ):
+    if resume_target and run.get("mode") in ("web", "autonomous", "web_controlled", "lightweight", "in_process"):
         from strix.core.safety.scope_validator import (
             get_engagement,
             validate_additional_authorized_host,
@@ -8140,28 +8120,18 @@ def _detect_python_scope_reduction(
     if not prev:
         return False
 
-    prev_hosts = {
-        str(h).lower().strip() for h in (prev.get("authorized_hosts") or []) if str(h).strip()
-    }
-    next_hosts = {
-        str(h).lower().strip() for h in (next_eng.get("authorized_hosts") or []) if str(h).strip()
-    }
+    prev_hosts = {str(h).lower().strip() for h in (prev.get("authorized_hosts") or []) if str(h).strip()}
+    next_hosts = {str(h).lower().strip() for h in (next_eng.get("authorized_hosts") or []) if str(h).strip()}
     if any(h not in next_hosts for h in prev_hosts):
         return True
 
-    prev_excl = {
-        str(x).lower().strip() for x in (prev.get("excluded_hosts") or []) if str(x).strip()
-    }
-    next_excl = {
-        str(x).lower().strip() for x in (next_eng.get("excluded_hosts") or []) if str(x).strip()
-    }
+    prev_excl = {str(x).lower().strip() for x in (prev.get("excluded_hosts") or []) if str(x).strip()}
+    next_excl = {str(x).lower().strip() for x in (next_eng.get("excluded_hosts") or []) if str(x).strip()}
     if any(x not in prev_excl for x in next_excl):
         return True
 
-    prev_ports = {int(p) for p in (prev.get("allowed_ports") or []) if isinstance(p, (int, float))}
-    next_ports = {
-        int(p) for p in (next_eng.get("allowed_ports") or []) if isinstance(p, (int, float))
-    }
+    prev_ports = set(int(p) for p in (prev.get("allowed_ports") or []) if isinstance(p, (int, float)))
+    next_ports = set(int(p) for p in (next_eng.get("allowed_ports") or []) if isinstance(p, (int, float)))
     if prev_ports and any(p not in next_ports for p in prev_ports):
         return True
 
@@ -8184,11 +8154,7 @@ def _detect_python_scope_reduction(
 
     prev_rps = prev.get("max_requests_per_second")
     next_rps = next_eng.get("max_requests_per_second")
-    if (
-        isinstance(prev_rps, (int, float))
-        and isinstance(next_rps, (int, float))
-        and next_rps < prev_rps
-    ):
+    if isinstance(prev_rps, (int, float)) and isinstance(next_rps, (int, float)) and next_rps < prev_rps:
         return True
 
     mode_rank = {"artifact_only": 0, "manual": 1, "controlled_local_lab": 2}
@@ -8197,40 +8163,30 @@ def _detect_python_scope_reduction(
     if prev_mode and next_mode and mode_rank.get(next_mode, 1) < mode_rank.get(prev_mode, 1):
         return True
 
-    prev_domains = {
-        str(d).lower().strip() for d in (prev.get("permitted_domains") or []) if str(d).strip()
-    }
-    next_domains = {
-        str(d).lower().strip() for d in (next_eng.get("permitted_domains") or []) if str(d).strip()
-    }
+    prev_domains = {str(d).lower().strip() for d in (prev.get("permitted_domains") or []) if str(d).strip()}
+    next_domains = {str(d).lower().strip() for d in (next_eng.get("permitted_domains") or []) if str(d).strip()}
     if prev_domains and next_domains and any(d not in next_domains for d in prev_domains):
         return True
 
-    prev_restr = {
-        str(r).lower().strip() for r in (prev.get("test_restrictions") or []) if str(r).strip()
-    }
-    next_restr = {
-        str(r).lower().strip() for r in (next_eng.get("test_restrictions") or []) if str(r).strip()
-    }
+    prev_restr = {str(r).lower().strip() for r in (prev.get("test_restrictions") or []) if str(r).strip()}
+    next_restr = {str(r).lower().strip() for r in (next_eng.get("test_restrictions") or []) if str(r).strip()}
     if any(r not in prev_restr for r in next_restr):
         return True
 
-    return (
-        prev.get("require_human_disclosure_approval") is False
-        and next_eng.get("require_human_disclosure_approval") is True
-    )
+    if prev.get("require_human_disclosure_approval") is False and next_eng.get("require_human_disclosure_approval") is True:
+        return True
+
+    return False
 
 
-def _cancel_active_runs_for_engagement(
-    eng_id: str, reason: str
-) -> tuple[list[str], list[dict[str, str]]]:
+def _cancel_active_runs_for_engagement(eng_id: str, reason: str) -> tuple[list[str], list[dict[str, str]]]:
     """Terminate all active worker runs bound to eng_id, verifying subprocess exit."""
     cancelled: list[str] = []
     failed: list[dict[str, str]] = []
     for active_run_id, active_run in list(_RUNS.items()):
-        if active_run.get("engagement_id") == eng_id and active_run.get("status") in (
-            "queued",
-            "running",
+        if (
+            active_run.get("engagement_id") == eng_id
+            and active_run.get("status") in ("queued", "running")
         ):
             terminated, term_detail = _terminate_run_process(active_run_id)
             if not terminated:
@@ -8419,9 +8375,7 @@ async def authorize_target_endpoint(
             authorization_ref=auth_ref,
             valid_from=body.get("valid_from") or body.get("validFrom"),
             valid_until=body.get("valid_until") or body.get("validUntil"),
-            excluded_hosts=body.get("excluded_hosts")
-            if isinstance(body.get("excluded_hosts"), list)
-            else None,
+            excluded_hosts=body.get("excluded_hosts") if isinstance(body.get("excluded_hosts"), list) else None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc

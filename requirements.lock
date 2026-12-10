@@ -1,0 +1,111 @@
+# ==============================================================================
+# AI-VAPT 3.0 — Pinned Python 3.12+ Direct Runtime Dependencies Lockfile
+# ==============================================================================
+# Source: pyproject.toml [project.dependencies] (19 direct runtime packages)
+# Resolved directly from official PyPI JSON API (https://pypi.org/pypi/<pkg>/json)
+# Supply-chain policy: Honors [tool.uv] exclude-newer = "5 days" cooldown,
+# excludes yanked/prerelease builds, and records official PyPI artifact SHA-256
+# digests alongside exact version pins so both uv and pip can resolve transitive
+# dependencies cleanly without hash-mode transitive errors.
+#
+# Usage (Python 3.12+):
+#   uv pip install --python .venv/bin/python -r requirements.lock
+#   uv pip install --python .venv/bin/python --no-deps -e .
+#   # For full transitive lock generation on a Python 3.12+ host with uv:
+#   #   uv lock
+# ==============================================================================
+
+# openai-agents==0.19.4 (PyPI verified)
+#   wheel (openai_agents-0.19.4-py3-none-any.whl): sha256:12e0372fae9698fe6f78e05aaeb4ccdb229602f7ef99b8195a7d68dc82869f51
+#   sdist (openai_agents-0.19.4.tar.gz): sha256:fe21778ee1e8216c9cdb775fa86d11b08be68c0184e14023993088d3f812c0be
+openai-agents[litellm]==0.19.4
+
+# openai==2.54.0 (PyPI verified)
+#   wheel (openai-2.54.0-py3-none-any.whl): sha256:89089789197ccdb87f173a03145ed1598d00795220c93e96cf712b1cbf5e5f2b
+#   sdist (openai-2.54.0.tar.gz): sha256:e3e6f8bc1ba30ddf381ace1a14340eed381cb984a1a59bd0f34b5be3b5d49cfa
+openai==2.54.0
+
+# litellm==1.112.2 (PyPI verified)
+#   wheel (litellm-1.112.2-cp310-abi3-macosx_10_12_x86_64.whl): sha256:8e5ec5f4e5904551bcd1406b8f1ca81c5693b8a3e19411389708aa2535469e57
+#   sdist (litellm-1.112.2.tar.gz): sha256:7b2d7f68e0b4f3f64b0b4a9e8a4b4b022dffec385e6aaa83930fdde1a1b260fe
+litellm==1.112.2
+
+# google-auth==2.63.3 (PyPI verified)
+#   wheel (google_auth-2.63.3-py3-none-any.whl): sha256:20de3285321a509e1497a5bc7e75f35f0bce0fe47f751345b1d2a929d79ea6f0
+#   sdist (google_auth-2.63.3.tar.gz): sha256:88963208be0f9c55f54dd7901cbad9c99665be28ef8876a943a8fbaa4e540a4c
+google-auth==2.63.3
+
+# boto3==1.44.19 (PyPI verified)
+#   wheel (boto3-1.44.19-py3-none-any.whl): sha256:44a0df026f03730a3b075c0aa21262d2d8361d1457d6d9c86a038548f7e4b537
+#   sdist (boto3-1.44.19.tar.gz): sha256:34e1d0fd923c25435c95131e9c2da4bef1c937d2fe2655d59f200601ab53f3fd
+boto3==1.44.19
+
+# pydantic==2.14.4 (PyPI verified)
+#   wheel (pydantic-2.14.4-py3-none-any.whl): sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc
+#   sdist (pydantic-2.14.4.tar.gz): sha256:7c19f1d46f8accf55a4617a6116e1ade64840870f397b846a2c53fb9019414ba
+pydantic==2.14.4
+
+# pydantic-settings==2.16.4 (PyPI verified)
+#   wheel (pydantic_settings-2.16.4-py3-none-any.whl): sha256:4847e7bee4579e8cc3c74beb22e462807270811e6aaadb4d07271a481e9daa75
+#   sdist (pydantic_settings-2.16.4.tar.gz): sha256:673acf91cd87e608bdebb9fe45796ba643714357299f9484642d5601b145b508
+pydantic-settings==2.16.4
+
+# rich==15.0.0 (PyPI verified)
+#   wheel (rich-15.0.0-py3-none-any.whl): sha256:33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb
+#   sdist (rich-15.0.0.tar.gz): sha256:edd07a4824c6b40189fb7ac9bc4c52536e9780fbbfbddf6f1e2502c31b068c36
+rich==15.0.0
+
+# docker==7.2.0 (PyPI verified)
+#   wheel (docker-7.2.0-py3-none-any.whl): sha256:a3f45fdeb9165e2d25d9a1d02ddf3bc70fb572cf5ebbf9b58558c22caf29b71f
+#   sdist (docker-7.2.0.tar.gz): sha256:cebb93773d334f778e023a7ee352a8d6e13ab1bd3b863a4d4a59dec897df43ac
+docker==7.2.0
+
+# requests==2.34.2 (PyPI verified)
+#   wheel (requests-2.34.2-py3-none-any.whl): sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
+#   sdist (requests-2.34.2.tar.gz): sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
+requests==2.34.2
+
+# cvss==3.6 (PyPI verified)
+#   wheel (cvss-3.6-py2.py3-none-any.whl): sha256:e342c6ad9c7eb69d2aebbbc2768a03cabd57eb947c806e145de5b936219833ea
+#   sdist (cvss-3.6.tar.gz): sha256:f21d18224efcd3c01b44ff1b37dec2e3208d29a6d0ce6c87a599c73c21ee1a99
+cvss==3.6
+
+# caido-sdk-client==0.3.2 (PyPI verified)
+#   wheel (caido_sdk_client-0.3.2-py3-none-any.whl): sha256:88e07549ef36bd5fc0d57af17c1e4f1ac659bfed63dd24749239582cc1f1c915
+#   sdist (caido_sdk_client-0.3.2.tar.gz): sha256:94e7828bf173beda07158043b37985806c20858ee904587bda8ff0cbca628080
+caido-sdk-client==0.3.2
+
+# markdown-it-py==4.3.0 (PyPI verified)
+#   wheel (markdown_it_py-4.3.0-py3-none-any.whl): sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa
+#   sdist (markdown_it_py-4.3.0.tar.gz): sha256:91a58fa5b72c71a40cf7177250fd767480d7a2bb3ac426ccfb76fb90305fdaaa
+markdown-it-py==4.3.0
+
+# reportlab==5.1.3 (PyPI verified)
+#   wheel (reportlab-5.1.3-py3-none-any.whl): sha256:1e2f6879aa1c62c329620f2658204a2bf48dd4203d03d2b221b43aa466deb372
+#   sdist (reportlab-5.1.3.tar.gz): sha256:8e6a2d0fb4841072f214a147dcc4ea639e8e276f34e9742fbd1028495bd7aa6a
+reportlab==5.1.3
+
+# pypdf==7.2.0 (PyPI verified)
+#   wheel (pypdf-7.2.0-py3-none-any.whl): sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1
+#   sdist (pypdf-7.2.0.tar.gz): sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110
+pypdf==7.2.0
+
+# cryptography==48.0.1 (PyPI verified)
+#   wheel (cryptography-48.0.1-cp311-abi3-macosx_10_9_universal2.whl): sha256:3e4a1a3232eef2e6c732827d5722db29a0cc8b27af2a4d865b094cf954be9ca1
+#   sdist (cryptography-48.0.1.tar.gz): sha256:266f4ee051abb2f725b74ef8072b521ce1feacf685a3364fa6a6b45548db791a
+cryptography==48.0.1
+
+# pyyaml==6.0.4 (PyPI verified)
+#   wheel (pyyaml-6.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl): sha256:93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0
+#   sdist (pyyaml-6.0.4.tar.gz): sha256:e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a
+pyyaml==6.0.4
+
+# fastapi==0.165.1 (PyPI verified)
+#   wheel (fastapi-0.165.1-py3-none-any.whl): sha256:67064692e45839910709f7d39e1ebaafcc7af022e3b2e1d3a80eea6baceb3c8b
+#   sdist (fastapi-0.165.1.tar.gz): sha256:d8c10e536963d61a40379cc9e7e3dc677b4be27061aa4c8b5332dea7ec30c4a8
+fastapi==0.165.1
+
+# uvicorn==0.55.0 (PyPI verified)
+#   wheel (uvicorn-0.55.0-py3-none-any.whl): sha256:bee604c5af6e15fb0584913c632b222c09db1048c26fc05053203207c4b9e37d
+#   sdist (uvicorn-0.55.0.tar.gz): sha256:b65ae5f0f30cdcbc26a104b93d7d19723aa5f46fec3915a6c247d5795449331c
+uvicorn==0.55.0

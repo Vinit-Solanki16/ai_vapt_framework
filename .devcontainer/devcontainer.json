@@ -1,5 +1,5 @@
 {
-  "name": "AI-VAPT 2.0 Local-First Security Platform",
+  "name": "AI-VAPT 3.0 Local-First Security Platform",
 
   "build": {
     "dockerfile": "Dockerfile.codespaces"
@@ -30,7 +30,7 @@
 
   "portsAttributes": {
     "3000": {
-      "label": "AI-VAPT 2.0 Operations Console",
+      "label": "AI-VAPT 3.0 Operations Console",
       "onAutoForward": "openBrowser",
       "visibility": "private"
     },

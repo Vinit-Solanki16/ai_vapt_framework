@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+from pathlib import Path
 import sys
 import tempfile
 import unittest
-from pathlib import Path
-
 
 ROOT = Path(__file__).resolve().parent.parent
 

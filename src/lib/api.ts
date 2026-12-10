@@ -1,9 +1,26 @@
 import type {
   AgentRoleConfig,
   AgentRoleId,
+  AiAssessmentMode,
   AiProviderConfig,
+  AiTargetCategory,
+  AiTargetProfile,
+  AntigravityAuthMethod,
+  AntigravityEscalationPolicy,
+  AntigravityExecutionMode,
+  AntigravityReasoningLevel,
+  AntigravityStatusSnapshot,
   AssessmentDomain,
   AssessmentRun,
+  AssistantContextRef,
+  AssistantDiagnosticId,
+  AssistantDiagnosticResult,
+  AssistantMessage,
+  AssistantOperationType,
+  AssistantPendingChange,
+  AssistantPendingOperation,
+  AssistantSession,
+  AssistantToolCallRecord,
   AuthSessionInfo,
   BugBountyStageId,
   BugBountyStageStatus,
@@ -117,6 +134,16 @@ export const DOMAIN_CATALOG: DomainCatalogItem[] = [
     acceptedInputs: "main.tf, iam_policy.json, deployment.yaml, k8s manifests",
     executionMode: "Local Static & Parser",
     defaultFileName: "main.tf",
+  },
+  {
+    id: "ai_security",
+    title: "AI & Machine-Learning Security",
+    shortLabel: "AI Security",
+    description:
+      "LLM, RAG, Agentic, MCP, inference infrastructure, and zero-execution Pickle/Keras/ONNX/GGUF model security mapped to OWASP LLM, Agentic AI, MITRE ATLAS & NIST AI RMF.",
+    acceptedInputs: ".py, mcp.json, .pkl, .pt, .h5, .onnx, .safetensors, .gguf, requirements.txt",
+    executionMode: "Local Static & Parser",
+    defaultFileName: "rag_agent_service.py",
   },
   {
     id: "devsecops",
@@ -771,4 +798,363 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // =========================================================================
+  // Feature 1: AI & Machine-Learning Security Assessment
+  // =========================================================================
+  getAiSecurityFrameworks: () =>
+    jsonFetch<{
+      owaspLlmTop10: Array<{ id: string; name: string; description: string }>;
+      owaspAgenticTop10: Array<{ id: string; name: string; description: string }>;
+      mitreAtlas: Array<{ id: string; name: string }>;
+      nistAiRmf: Array<{ id: string; name: string }>;
+    }>("/api/v2/ai-security/frameworks"),
+
+  getAiTargetProfiles: () => jsonFetch<{ profiles: AiTargetProfile[] }>("/api/v2/ai-security/profiles"),
+
+  createAiTargetProfile: (payload: {
+    name: string;
+    engagementId: string;
+    category: AiTargetCategory;
+    mode: AiAssessmentMode;
+    systemDescription: string;
+    targetEndpoint?: string;
+    targetModel?: string;
+    targetAuthHeaderName?: string;
+    targetAuthHeaderValue?: string;
+    evaluatorProviderId: string;
+    toolPermissions?: string[];
+    ragSources?: string[];
+    mcpServers?: string[];
+    trustBoundaries?: string[];
+  }) =>
+    jsonFetch<{ profile: AiTargetProfile }>("/api/v2/ai-security/profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAiTargetProfile: (id: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/v2/ai-security/profiles/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  evaluateAiTargetProfile: async (
+    profileId: string,
+    payload: { files?: File[]; runBehavioralProbes?: boolean; repeatCount?: number; runEvaluatorAi?: boolean }
+  ) => {
+    const fd = new FormData();
+    fd.append("runBehavioralProbes", payload.runBehavioralProbes ? "true" : "false");
+    if (typeof payload.repeatCount === "number") {
+      fd.append("repeatCount", String(payload.repeatCount));
+    }
+    if (typeof payload.runEvaluatorAi === "boolean") {
+      fd.append("runEvaluatorAi", payload.runEvaluatorAi ? "true" : "false");
+    }
+    for (const f of payload.files || []) {
+      fd.append("files", f, f.name);
+    }
+    const headers: Record<string, string> = {};
+    if (sessionBearerToken) headers.Authorization = `Bearer ${sessionBearerToken}`;
+    const res = await fetch(`/api/v2/ai-security/profiles/${encodeURIComponent(profileId)}/evaluate`, {
+      method: "POST",
+      headers,
+      body: fd,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { error?: string }).error || `Evaluation failed (HTTP ${res.status})`);
+    }
+    return data as {
+      run: AssessmentRun;
+      profile: AiTargetProfile;
+      probesExecuted: number;
+      probesAttempted?: number;
+      probesSucceeded?: number;
+      probesFailed?: number;
+      connectionFailed?: boolean;
+      evaluatorInvoked?: boolean;
+      warnings: string[];
+    };
+  },
+
+  // =========================================================================
+  // Feature 3: Google Antigravity (Google Auth First) & Gemini 4 Hydrogen
+  // =========================================================================
+  getAntigravityStatus: () =>
+    jsonFetch<{
+      status: AntigravityStatusSnapshot;
+      models: Array<{
+        id: string;
+        label: string;
+        tier: string;
+        supportedReasoningLevels: AntigravityReasoningLevel[];
+        googleAuthSupported: boolean;
+        notes: string;
+      }>;
+    }>("/api/v2/ai/antigravity"),
+
+  probeAntigravity: () =>
+    jsonFetch<{ status: AntigravityStatusSnapshot }>("/api/v2/ai/antigravity/probe", {
+      method: "POST",
+    }),
+
+  verifyAntigravityAccount: () =>
+    jsonFetch<{
+      ok: boolean;
+      accountAccessStatus: AntigravityStatusSnapshot["accountAccessStatus"];
+      detail: string;
+      discoveredModels: NonNullable<AntigravityStatusSnapshot["discoveredModels"]>;
+      status: AntigravityStatusSnapshot;
+    }>("/api/v2/ai/antigravity/verify", {
+      method: "POST",
+    }),
+
+  updateAntigravityConfig: (payload: {
+    preferredAuthMethod?: AntigravityAuthMethod;
+    executionMode?: AntigravityExecutionMode;
+    model?: string;
+    defaultReasoningLevel?: AntigravityReasoningLevel;
+    escalationPolicy?: AntigravityEscalationPolicy;
+    maxEscalatedLevel?: AntigravityReasoningLevel;
+    fallbackProviderId?: string;
+    gcpProjectId?: string;
+    gcpLocation?: string;
+  }) =>
+    jsonFetch<{ status: AntigravityStatusSnapshot }>("/api/v2/ai/antigravity", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  connectAntigravityGoogleAuth: () =>
+    jsonFetch<{
+      ok: boolean;
+      detail: string;
+      instructions?: { browserSignIn: string; adc: string; logout: string; docs: string };
+      status: AntigravityStatusSnapshot;
+    }>(
+      "/api/v2/ai/antigravity/google-auth/connect",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      }
+    ),
+
+  disconnectAntigravityGoogleOAuth: () =>
+    jsonFetch<{ ok: boolean; detail?: string; status: AntigravityStatusSnapshot }>(
+      "/api/v2/ai/antigravity/google-auth/disconnect",
+      { method: "POST" }
+    ),
+
+  // =========================================================================
+  // Feature 2: AI-VAPT Application Assistant
+  // =========================================================================
+  getAssistantSessions: () => jsonFetch<{ sessions: AssistantSession[] }>("/api/v2/assistant/sessions"),
+
+  createAssistantSession: (payload?: {
+    title?: string;
+    providerId?: string;
+    reasoningLevelOverride?: AntigravityReasoningLevel;
+  }) =>
+    jsonFetch<{ session: AssistantSession }>("/api/v2/assistant/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    }),
+
+  deleteAssistantSession: (id: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/v2/assistant/sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  cancelAssistantStream: (id: string) =>
+    jsonFetch<{ ok: boolean; cancelled: boolean }>(
+      `/api/v2/assistant/sessions/${encodeURIComponent(id)}/cancel`,
+      { method: "POST" }
+    ),
+
+  streamAssistantMessage: async (
+    sessionId: string,
+    payload: {
+      message: string;
+      context?: AssistantContextRef;
+      providerId?: string;
+      reasoningLevelOverride?: AntigravityReasoningLevel;
+    },
+    handlers: {
+      onToolStart?: (tool: AssistantToolCallRecord) => void;
+      onToolDone?: (tool: AssistantToolCallRecord) => void;
+      onReasoningMeta?: (meta: {
+        providerLabel: string;
+        model: string;
+        reasoningLevel?: AntigravityReasoningLevel;
+        escalated?: boolean;
+        rationale?: string;
+        authPath?: string;
+        streamMode?: AssistantMessage["streamMode"];
+      }) => void;
+      onToken?: (chunk: string) => void;
+      onChangeProposed?: (change: AssistantPendingChange) => void;
+      onOperationProposed?: (operation: AssistantPendingOperation) => void;
+      onDone?: (data: { message: AssistantMessage; sessionTitle: string }) => void;
+      onError?: (err: string) => void;
+    },
+    signal?: AbortSignal
+  ) => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (sessionBearerToken) headers.Authorization = `Bearer ${sessionBearerToken}`;
+    const res = await fetch(`/api/v2/assistant/sessions/${encodeURIComponent(sessionId)}/message/stream`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error((errData as { error?: string }).error || `Assistant stream failed (HTTP ${res.status})`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() || "";
+
+      for (const block of blocks) {
+        const lines = block.split("\n");
+        let eventType = "message";
+        let dataStr = "";
+        for (const line of lines) {
+          if (line.startsWith("event:")) eventType = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        try {
+          const parsed = JSON.parse(dataStr);
+          if (eventType === "tool_start") handlers.onToolStart?.(parsed);
+          else if (eventType === "tool_done") handlers.onToolDone?.(parsed);
+          else if (eventType === "reasoning_meta") handlers.onReasoningMeta?.(parsed);
+          else if (eventType === "token") handlers.onToken?.(parsed.chunk || "");
+          else if (eventType === "change_proposed") handlers.onChangeProposed?.(parsed.change || parsed);
+          else if (eventType === "operation_proposed") handlers.onOperationProposed?.(parsed.operation || parsed);
+          else if (eventType === "done") handlers.onDone?.(parsed);
+          else if (eventType === "error") handlers.onError?.(parsed.error || "Assistant error");
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      }
+    }
+  },
+
+  getAssistantChanges: () => jsonFetch<{ changes: AssistantPendingChange[] }>("/api/v2/assistant/changes"),
+
+  proposeAssistantChange: (payload: {
+    sessionId?: string;
+    filePath: string;
+    proposedContent: string;
+    rationale: string;
+    suggestedTestCommand?: AssistantDiagnosticId;
+  }) =>
+    jsonFetch<{ change: AssistantPendingChange }>("/api/v2/assistant/changes/propose", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  approveAssistantChange: (id: string) =>
+    jsonFetch<{ change: AssistantPendingChange }>(
+      `/api/v2/assistant/changes/${encodeURIComponent(id)}/approve`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) }
+    ),
+
+  rejectAssistantChange: (id: string) =>
+    jsonFetch<{ change: AssistantPendingChange }>(
+      `/api/v2/assistant/changes/${encodeURIComponent(id)}/reject`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) }
+    ),
+
+  rollbackAssistantChange: (id: string) =>
+    jsonFetch<{ change: AssistantPendingChange }>(
+      `/api/v2/assistant/changes/${encodeURIComponent(id)}/rollback`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) }
+    ),
+
+  getAssistantOperations: () =>
+    jsonFetch<{ operations: AssistantPendingOperation[] }>("/api/v2/assistant/operations"),
+
+  proposeAssistantOperation: (payload: {
+    sessionId?: string;
+    operationType: AssistantOperationType;
+    title: string;
+    rationale: string;
+    payload?: Record<string, unknown>;
+  }) =>
+    jsonFetch<{ operation: AssistantPendingOperation }>("/api/v2/assistant/operations/propose", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  approveAssistantOperation: (id: string) =>
+    jsonFetch<{ operation: AssistantPendingOperation }>(
+      `/api/v2/assistant/operations/${encodeURIComponent(id)}/approve`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) }
+    ),
+
+  rejectAssistantOperation: (id: string) =>
+    jsonFetch<{ operation: AssistantPendingOperation }>(
+      `/api/v2/assistant/operations/${encodeURIComponent(id)}/reject`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) }
+    ),
+
+  getAssistantDiagnostics: () =>
+    jsonFetch<{ diagnostics: Array<{ id: AssistantDiagnosticId; label: string; commandSummary: string }> }>(
+      "/api/v2/assistant/diagnostics"
+    ),
+
+  runAssistantDiagnostic: (id: AssistantDiagnosticId) =>
+    jsonFetch<{ result: AssistantDiagnosticResult }>("/api/v2/assistant/diagnostics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    }),
+
+  getAiSecurityProbes: () =>
+    jsonFetch<{
+      probes: Array<{
+        id: string;
+        title: string;
+        category: string;
+        targetTypes: string[];
+        frameworks: string[];
+        description: string;
+      }>;
+      labTargetEndpoints: {
+        vulnerable: string;
+        hardened: string;
+      };
+    }>("/api/v2/ai-security/probes"),
+
+  executeDirectAiSecurityTool: (
+    toolId: string,
+    payload: { engagementId: string; targetUrl?: string; artifactPath?: string }
+  ) =>
+    jsonFetch<{
+      ok: boolean;
+      toolId: string;
+      status: string;
+      detail: string;
+      exitCode?: number;
+      stdoutExcerpt?: string;
+      stderrExcerpt?: string;
+    }>(`/api/v2/tools/${encodeURIComponent(toolId)}/execute-ai`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
 };

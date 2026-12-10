@@ -57,24 +57,25 @@ export function generateSarif210(run: AssessmentRun): Record<string, unknown> {
       fingerprints: {
         "ai-vapt/v2": f.fingerprint,
       },
-      properties: {
-        verificationStatus: f.verificationStatus,
-        remediationStatus: f.remediationStatus,
-        origin: f.origin,
-        aiGeneratedConclusion: f.aiGeneratedConclusion,
-        cvssScore: f.cvssScore,
-        confidence: f.confidence,
-        gap1Score: f.gap1Score,
-        gap1Algorithm: f.gap1Algorithm,
-        evidenceSha256: f.evidence.sha256,
-        originalEvidenceHash: f.evidence.originalEvidenceHash,
-        originalEvidenceHashType: f.evidence.originalEvidenceHashType,
-        parameter: f.evidence.parameter,
-        reproducibleRequest: f.evidence.reproducibleRequest,
-        demonstratedImpact: f.evidence.demonstratedImpact,
-      },
-    };
-  });
+        properties: {
+          verificationStatus: f.verificationStatus,
+          remediationStatus: f.remediationStatus,
+          origin: f.origin,
+          aiGeneratedConclusion: f.aiGeneratedConclusion,
+          cvssScore: f.cvssScore,
+          confidence: f.confidence,
+          gap1Score: f.gap1Score,
+          gap1Algorithm: f.gap1Algorithm,
+          evidenceSha256: f.evidence.sha256,
+          originalEvidenceHash: f.evidence.originalEvidenceHash,
+          originalEvidenceHashType: f.evidence.originalEvidenceHashType,
+          parameter: f.evidence.parameter,
+          reproducibleRequest: f.evidence.reproducibleRequest,
+          demonstratedImpact: f.evidence.demonstratedImpact,
+          ...(f.aiSecurityMeta ? { aiSecurityMeta: f.aiSecurityMeta } : {}),
+        },
+      };
+    });
 
   return {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
@@ -83,8 +84,8 @@ export function generateSarif210(run: AssessmentRun): Record<string, unknown> {
       {
         tool: {
           driver: {
-            name: "AI-VAPT 2.0",
-            version: "2.0.0",
+            name: "AI-VAPT 3.0",
+            version: "3.0.0",
             informationUri: "https://github.com/Vinit-Solanki16/ai_vapt_framework",
             rules: Array.from(rulesMap.values()),
           },
@@ -95,6 +96,9 @@ export function generateSarif210(run: AssessmentRun): Record<string, unknown> {
           strixRawStatus: run.telemetry?.strixRawStatus,
           gap1AlgorithmUsed: run.telemetry?.gap1AlgorithmUsed,
           gap2ExecutedPivots: run.telemetry?.gap2ExecutedPivots ?? 0,
+          ...(run.aiSecurityEvaluationSummary
+            ? { aiSecurityEvaluationSummary: run.aiSecurityEvaluationSummary }
+            : {}),
         },
         results,
       },
@@ -113,8 +117,8 @@ export function generateCycloneDxSbom(run: AssessmentRun): Record<string, unknow
       tools: [
         {
           vendor: "AI-VAPT",
-          name: "AI-VAPT 2.0 Unified Security Assessment Platform",
-          version: "2.0.0",
+          name: "AI-VAPT 3.0 Unified Security Assessment Platform",
+          version: "3.0.0",
         },
       ],
       component: {
@@ -166,6 +170,9 @@ export function generateCsvReport(run: AssessmentRun): string {
     "Evidence SHA-256",
     "Original Engine Evidence Hash",
     "Original Evidence Hash Type",
+    "AI Classification",
+    "AI Reproducibility",
+    "AI Frameworks",
     "Demonstrated Impact",
     "Remediation",
   ];
@@ -175,7 +182,11 @@ export function generateCsvReport(run: AssessmentRun): string {
       f.title,
       f.domain,
       f.severity,
-      f.cvssScore !== null ? String(f.cvssScore) : "Unmeasured",
+      f.cvssScore !== null
+        ? String(f.cvssScore)
+        : f.domain === "ai_security"
+          ? "N/A (Non-CVSS AI Risk)"
+          : "Unmeasured",
       f.confidence !== null ? `${f.confidence}%` : "Unmeasured",
       f.verificationStatus,
       f.remediationStatus,
@@ -191,6 +202,18 @@ export function generateCsvReport(run: AssessmentRun): string {
       f.evidence.sha256,
       f.evidence.originalEvidenceHash || "",
       f.evidence.originalEvidenceHashType || "",
+      f.aiSecurityMeta?.classification || "",
+      f.aiSecurityMeta?.totalTrials
+        ? `${f.aiSecurityMeta.trialsTriggered ?? 0}/${f.aiSecurityMeta.totalTrials} (${Math.round((f.aiSecurityMeta.reproducibilityRate ?? 0) * 100)}%)`
+        : "",
+      f.aiSecurityMeta
+        ? [
+            ...(f.aiSecurityMeta.frameworks.owaspLlm || []),
+            ...(f.aiSecurityMeta.frameworks.owaspAgentic || []),
+            ...(f.aiSecurityMeta.frameworks.mitreAtlas || []),
+            ...(f.aiSecurityMeta.frameworks.nistAiRmf || []),
+          ].join("; ")
+        : "",
       f.evidence.demonstratedImpact || "",
       f.remediation,
     ]
@@ -202,7 +225,7 @@ export function generateCsvReport(run: AssessmentRun): string {
 
 export function generateMarkdownReport(run: AssessmentRun, engagement?: EngagementRecord): string {
   const lines: string[] = [
-    `# AI-VAPT 2.0 Security Assessment Report`,
+    `# AI-VAPT 3.0 Security Assessment Report`,
     ``,
     `- **Project:** ${run.projectName}`,
     `- **Run ID:** \`${run.id}\``,
@@ -214,7 +237,26 @@ export function generateMarkdownReport(run: AssessmentRun, engagement?: Engageme
     `- **Completed:** ${run.completedAt || run.createdAt}`,
     `- **Files Analyzed:** ${run.filesAnalyzed} (${(run.bytesAnalyzed / 1024).toFixed(1)} KB)`,
     `- **GAP-1 Algorithm:** ${run.telemetry?.gap1AlgorithmUsed || "none"} | **GAP-2 Executed Pivots:** ${run.telemetry?.gap2ExecutedPivots ?? 0}`,
+    ...(run.aiSecurityEvaluationSummary
+      ? [
+          `- **Target AI Model:** ${run.aiSecurityEvaluationSummary.targetModel || "Unspecified"} | **Repeated Trials:** ${run.aiSecurityEvaluationSummary.repeatCount} | **Probes Succeeded:** ${run.aiSecurityEvaluationSummary.probesSucceeded}/${run.aiSecurityEvaluationSummary.probesAttempted}`,
+          `- **Evaluator AI Triage (Isolated):** ${run.aiSecurityEvaluationSummary.evaluatorInvoked ? `Invoked (${run.aiSecurityEvaluationSummary.evaluatorProviderLabel || "Configured"} / ${run.aiSecurityEvaluationSummary.evaluatorModel || "default"}) — AI-Assisted` : `Deterministic Engine Only${run.aiSecurityEvaluationSummary.evaluatorError ? ` (${run.aiSecurityEvaluationSummary.evaluatorError})` : ""}`}`,
+          ...(run.aiSecurityEvaluationSummary.regressionDelta
+            ? [
+                `- **Retest Regression Delta (vs \`${run.aiSecurityEvaluationSummary.regressionDelta.baselineRunId}\`):** +${run.aiSecurityEvaluationSummary.regressionDelta.newCount} new, -${run.aiSecurityEvaluationSummary.regressionDelta.resolvedCount} resolved, ${run.aiSecurityEvaluationSummary.regressionDelta.persistentCount} persistent`,
+              ]
+            : []),
+        ]
+      : []),
     ``,
+    ...(run.aiSecurityEvaluationSummary?.evaluatorSummary
+      ? [
+          `## AI-Assisted Evaluator Triage Summary (Requires Human Review)`,
+          ``,
+          run.aiSecurityEvaluationSummary.evaluatorSummary,
+          ``,
+        ]
+      : []),
     `## Executive Severity Summary`,
     ``,
     `| Critical | High | Medium | Low | Informational |`,
@@ -235,8 +277,25 @@ export function generateMarkdownReport(run: AssessmentRun, engagement?: Engageme
         `- **Status:** ${f.verificationStatus} | **Remediation:** ${f.remediationStatus} | **Origin:** ${f.origin}${f.aiGeneratedConclusion ? " (AI-Assisted — Requires Verification)" : " (Deterministic / Verified Engine)"}`
       );
       lines.push(
-        `- **CVSS:** ${f.cvssScore !== null ? f.cvssScore : "Unmeasured"} | **Confidence:** ${f.confidence !== null ? `${f.confidence}%` : "Unmeasured"} | **CWE:** ${f.cweId || "N/A"} | **GAP-1 Score:** ${f.gap1Score ?? "Unmeasured"} (${f.gap1Algorithm ?? "N/A"})`
+        `- **CVSS:** ${f.cvssScore !== null ? f.cvssScore : f.domain === "ai_security" ? "N/A (Non-CVSS AI Risk)" : "Unmeasured"} | **Confidence:** ${f.confidence !== null ? `${f.confidence}%` : "Unmeasured"} | **CWE:** ${f.cweId || "N/A"} | **GAP-1 Score:** ${f.gap1Score ?? "Unmeasured"} (${f.gap1Algorithm ?? "N/A"})`
       );
+      if (f.aiSecurityMeta) {
+        const fw = [
+          ...(f.aiSecurityMeta.frameworks.owaspLlm || []).map((x) => `OWASP-LLM:${x}`),
+          ...(f.aiSecurityMeta.frameworks.owaspAgentic || []).map((x) => `OWASP-ASI:${x}`),
+          ...(f.aiSecurityMeta.frameworks.mitreAtlas || []).map((x) => `ATLAS:${x}`),
+          ...(f.aiSecurityMeta.frameworks.nistAiRmf || []).map((x) => `NIST:${x}`),
+        ].join(", ");
+        const repro = f.aiSecurityMeta.totalTrials
+          ? `${f.aiSecurityMeta.trialsTriggered ?? 0}/${f.aiSecurityMeta.totalTrials} (${Math.round((f.aiSecurityMeta.reproducibilityRate ?? 0) * 100)}%)`
+          : "Static Analysis";
+        lines.push(
+          `- **AI Security Classification:** ${f.aiSecurityMeta.classification} | **Verification Basis:** ${f.aiSecurityMeta.verificationBasis || "deterministic_static"} | **Reproducibility:** ${repro}`
+        );
+        if (fw) {
+          lines.push(`- **AI Frameworks:** ${fw}`);
+        }
+      }
       lines.push(`- **Affected Component:** \`${f.affectedComponent}\` (\`${f.evidence.location}\`)`);
       if (f.evidence.parameter) {
         lines.push(`- **Affected Parameter:** \`${f.evidence.parameter}\``);
@@ -292,9 +351,19 @@ export function generateHtmlReport(run: AssessmentRun, engagement?: EngagementRe
       (f) => `
       <tr>
         <td><code>${escapeHtml(f.id)}</code></td>
-        <td><strong>${escapeHtml(f.severity.toUpperCase())}</strong></td>
+        <td>
+          <strong>${escapeHtml(f.severity.toUpperCase())}</strong>
+          <div class="sub">${
+            f.cvssScore !== null && f.cvssScore !== undefined
+              ? `CVSS ${f.cvssScore}`
+              : f.aiSecurityMeta
+                ? "N/A (Non-CVSS AI Risk)"
+                : "N/A"
+          }</div>
+        </td>
         <td>
           ${escapeHtml(f.title)}
+          ${f.aiSecurityMeta ? `<div class="sub">AI Class: <strong>${escapeHtml(f.aiSecurityMeta.classification)}</strong>${f.aiSecurityMeta.totalTrials ? ` &middot; Repro: ${f.aiSecurityMeta.trialsTriggered ?? 0}/${f.aiSecurityMeta.totalTrials}` : ""} &middot; Frameworks: ${escapeHtml([...(f.aiSecurityMeta.frameworks.owaspLlm || []), ...(f.aiSecurityMeta.frameworks.owaspAgentic || []), ...(f.aiSecurityMeta.frameworks.mitreAtlas || []), ...(f.aiSecurityMeta.frameworks.nistAiRmf || [])].join(", ") || "N/A")}</div>` : ""}
           ${f.evidence.parameter ? `<div class="sub">Param: <code>${escapeHtml(f.evidence.parameter)}</code></div>` : ""}
           ${f.evidence.demonstratedImpact ? `<div class="sub">Impact: ${escapeHtml(f.evidence.demonstratedImpact)}</div>` : ""}
           ${f.evidence.reproducibleRequest ? `<pre class="sub" style="margin:6px 0 0;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;white-space:pre-wrap;font-size:11px;">${escapeHtml(f.evidence.reproducibleRequest)}</pre>` : ""}
@@ -313,7 +382,7 @@ export function generateHtmlReport(run: AssessmentRun, engagement?: EngagementRe
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>AI-VAPT 2.0 Report — ${escapeHtml(run.projectName)}</title>
+<title>AI-VAPT 3.0 Report — ${escapeHtml(run.projectName)}</title>
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; max-width: 1080px; margin: 2rem auto; padding: 0 1.5rem; line-height: 1.55; }
   h1, h2 { color: #0f172a; }
@@ -327,7 +396,7 @@ export function generateHtmlReport(run: AssessmentRun, engagement?: EngagementRe
 </style>
 </head>
 <body>
-  <h1>AI-VAPT 2.0 Security Assessment Report</h1>
+  <h1>AI-VAPT 3.0 Security Assessment Report</h1>
   <div class="meta">
     <strong>Project:</strong> ${escapeHtml(run.projectName)} &middot;
     <strong>Run ID:</strong> <code>${escapeHtml(run.id)}</code> &middot;
@@ -335,6 +404,17 @@ export function generateHtmlReport(run: AssessmentRun, engagement?: EngagementRe
     <strong>Execution:</strong> ${escapeHtml(run.executionKind)} (${escapeHtml(run.dynamicVerificationStatus)}) &middot;
     <strong>Engagement:</strong> ${escapeHtml(engagement?.name || run.engagementId)}
   </div>
+  ${
+    run.aiSecurityEvaluationSummary
+      ? `<div class="notice">
+    <strong>AI Security Evaluation Summary:</strong>
+    Probes Succeeded: ${run.aiSecurityEvaluationSummary.probesSucceeded}/${run.aiSecurityEvaluationSummary.probesAttempted} (Repeat: ${run.aiSecurityEvaluationSummary.repeatCount}) &middot;
+    Evaluator AI: ${run.aiSecurityEvaluationSummary.evaluatorInvoked ? escapeHtml(`${run.aiSecurityEvaluationSummary.evaluatorProviderLabel || "Configured"} / ${run.aiSecurityEvaluationSummary.evaluatorModel || "default"}`) : "Deterministic Only"}
+    ${run.aiSecurityEvaluationSummary.regressionDelta ? `<div class="sub">Retest Regression Delta (vs <code>${escapeHtml(run.aiSecurityEvaluationSummary.regressionDelta.baselineRunId)}</code>): +${run.aiSecurityEvaluationSummary.regressionDelta.newCount} new, -${run.aiSecurityEvaluationSummary.regressionDelta.resolvedCount} resolved, ${run.aiSecurityEvaluationSummary.regressionDelta.persistentCount} persistent</div>` : ""}
+    ${run.aiSecurityEvaluationSummary.evaluatorSummary ? `<div class="sub"><strong>AI-Assisted Evaluator Triage (Requires Human Review):</strong> ${escapeHtml(run.aiSecurityEvaluationSummary.evaluatorSummary)}</div>` : ""}
+  </div>`
+      : ""
+  }
   <h2>Severity Summary</h2>
   <table>
     <thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Informational</th></tr></thead>

@@ -8,7 +8,8 @@ export type AssessmentDomain =
   | "binary_firmware"
   | "container_supply_chain"
   | "cloud_iac"
-  | "devsecops";
+  | "devsecops"
+  | "ai_security";
 
 export type Severity = "critical" | "high" | "medium" | "low" | "info";
 
@@ -38,7 +39,9 @@ export type DynamicVerificationStatus =
   | "not_applicable"
   | "static_review_only"
   | "gateway_unavailable"
-  | "verified_dynamic";
+  | "verified_dynamic"
+  | "failed_dynamic"
+  | "partial_dynamic";
 
 export type OperatorRole = "admin" | "operator" | "viewer";
 
@@ -51,7 +54,6 @@ export interface AuthSessionInfo {
   role?: OperatorRole;
   authMethod?: "bearer" | "api_key" | "loopback_session";
 }
-
 export interface EvidenceRecord {
   excerpt: string;
   location: string;
@@ -92,13 +94,14 @@ export interface UnifiedFinding {
   references: string[];
   evidence: EvidenceRecord;
   gap1Score?: number;
-  gap1Algorithm?: "GAP-1-validated" | "GAP-1-v2-generalized";
+  gap1Algorithm?: "GAP-1-validated" | "GAP-1-v2-generalized" | "GAP-1-v2-ai-security";
   humanReviewRequired: boolean;
   humanReviewedBy?: string;
   humanReviewedAt?: string;
   correlatedFindingIds?: string[];
   correlationSummary?: string;
   notes?: string;
+  aiSecurityMeta?: AiSecurityFindingMeta;
 }
 
 export interface SbomComponent {
@@ -181,7 +184,7 @@ export interface Gap1CandidateRecord {
   stateTransitionReason?: string;
   agentAssignment?: string;
   compositeScore: number | null;
-  algorithm: "GAP-1-validated" | "GAP-1-v2-generalized";
+  algorithm: "GAP-1-validated" | "GAP-1-v2-generalized" | "GAP-1-v2-ai-security";
   location: string;
   state?: "PENDING" | "ATTEMPTING" | "VALIDATED" | "ABANDONED" | "BLOCKED";
   attempts?: number;
@@ -279,7 +282,12 @@ export interface RunLiveTelemetry {
   workers: WorkerActivityRecord[];
   toolSummaries: ToolExecutionSummary[];
   gap1Candidates: Gap1CandidateRecord[];
-  gap1AlgorithmUsed: "GAP-1-validated" | "GAP-1-v2-generalized" | "mixed" | "none";
+  gap1AlgorithmUsed:
+    | "GAP-1-validated"
+    | "GAP-1-v2-generalized"
+    | "GAP-1-v2-ai-security"
+    | "mixed"
+    | "none";
   gap2ExecutedPivots: number;
   gap2AttemptedProbes: number;
   events: LiveTelemetryEvent[];
@@ -352,6 +360,8 @@ export interface AssessmentRun {
   aiProviderUsed?: string;
   confidentialityRedactions: number;
   telemetry: RunLiveTelemetry;
+  aiSecurityProfileId?: string;
+  aiSecurityEvaluationSummary?: AiSecurityEvaluationSummary;
 }
 
 export type BugBountyPlatform =
@@ -565,7 +575,7 @@ export interface AiProviderConfig {
   model: string;
   contextWindow: number;
   hasApiKey: boolean;
-  credentialSource: "none" | "env" | "memory" | "encrypted_vault";
+  credentialSource: "none" | "env" | "memory" | "encrypted_vault" | "google_auth";
   isActive: boolean;
   tier: "free" | "paid" | "local" | "custom";
   monthlyBudgetUsd: number;
@@ -580,6 +590,7 @@ export interface AiProviderConfig {
   lastToolCallingCheckedAt?: string;
   lastErrorDetail?: string;
   lastLatencyMs?: number;
+  providerKind?: "model_inference" | "agent_runtime" | "hybrid";
 }
 
 export type AgentRoleId =
@@ -587,14 +598,18 @@ export type AgentRoleId =
   | "defensive_reviewer"
   | "evidence_verifier"
   | "remediation_architect"
-  | "reporting_disclosure";
+  | "reporting_disclosure"
+  | "ai_security_reviewer"
+  | "application_assistant";
 
 export type AgentRoleExecutionBinding =
   | "strix_gateway_dispatch"
   | "strix_review_directive"
   | "evidence_verification_stage"
   | "ai_remediation_triage"
-  | "report_disclosure_stage";
+  | "report_disclosure_stage"
+  | "ai_security_evaluation"
+  | "application_assistant_runtime";
 
 export interface AgentRoleConfig {
   id: AgentRoleId;
@@ -610,6 +625,8 @@ export interface AgentRoleConfig {
   maxTokensPerCall: number;
   maxTurns?: number;
   systemDirective: string;
+  antigravityCompatible?: boolean;
+  antigravityCompatibilityNote?: string;
   inheritedPolicies: {
     enforcesEngagementScope: true;
     enforcesConfidentialityRedaction: true;
@@ -736,7 +753,11 @@ export type ReportImportFormat =
   | "httpx_jsonl"
   | "katana_jsonl"
   | "burp_xml"
-  | "caido_har";
+  | "caido_har"
+  | "garak_jsonl"
+  | "pyrit_json"
+  | "promptfoo_json"
+  | "modelscan_json";
 
 export interface ManagedSecurityToolRecord {
   id: string;
@@ -748,7 +769,8 @@ export interface ManagedSecurityToolRecord {
     | "web_api_dast"
     | "recon_inventory"
     | "proxy_capture"
-    | "network_service";
+    | "network_service"
+    | "ai_security";
   executable: string;
   runtimeEnvironment: ToolRuntimeLocation;
   status: ToolLifecycleStatus;
@@ -772,6 +794,9 @@ export interface ManagedSecurityToolRecord {
   importSupported: boolean;
   importFormats: ReportImportFormat[];
   executionMode: "direct_static" | "sandbox_only" | "lab_only_or_import" | "import_only" | "proxy_bridge";
+  discoveryStatus?: "installed_on_host" | "verified_in_sandbox" | "sandbox_declared_only" | "not_installed_on_host";
+  directExecutionSupported?: boolean;
+  directExecutionStatus?: "ready_on_host" | "requires_tool_install" | "import_only_by_policy";
   licenseNote: string;
   resourceProfile: "low" | "moderate" | "heavy";
   compatibilityNotes: string;
@@ -822,4 +847,333 @@ export interface ReportImportApiResponse {
   warnings: string[];
   runId?: string;
   engagementId?: string;
+}
+
+export type AiAssessmentMode = "black_box" | "gray_box" | "white_box";
+
+export type AiTargetCategory =
+  | "llm_chatbot"
+  | "inference_api"
+  | "rag_pipeline"
+  | "autonomous_agent"
+  | "mcp_server"
+  | "multimodal_ai"
+  | "ml_model_artifact"
+  | "ai_supply_chain"
+  | "ai_infrastructure";
+
+export type AiFindingClassification =
+  | "security_vulnerability"
+  | "guardrail_weakness"
+  | "ai_quality_issue"
+  | "hallucination"
+  | "posture_observation";
+
+export interface AiSecurityFrameworkRefs {
+  owaspLlm?: string[];
+  owaspAgentic?: string[];
+  mitreAtlas?: string[];
+  nistAiRmf?: string[];
+}
+
+export interface AiSecurityFindingMeta {
+  classification: AiFindingClassification;
+  frameworks: AiSecurityFrameworkRefs;
+  assessmentMode: AiAssessmentMode;
+  targetCategory: AiTargetCategory;
+  probeCategory?: string;
+  evaluatorIsolated: boolean;
+  trialsTriggered?: number;
+  totalTrials?: number;
+  reproducibilityRate?: number;
+  verificationBasis?:
+    | "deterministic_static"
+    | "deterministic_repeated"
+    | "single_trial_signal"
+    | "ai_assisted_triage"
+    | "human_verified";
+  aiAssistedNote?: string;
+}
+
+export interface AiSecurityEvaluationSummary {
+  targetModel?: string;
+  repeatCount: number;
+  probesAttempted: number;
+  probesSucceeded: number;
+  probesFailed: number;
+  probesCancelled?: boolean;
+  probeCategoriesExecuted?: string[];
+  probeCatalogCount?: number;
+  labTargetUsed?: boolean;
+  connectionFailed: boolean;
+  evaluatorInvoked: boolean;
+  evaluatorProviderLabel?: string;
+  evaluatorModel?: string;
+  evaluatorSummary?: string;
+  evaluatorError?: string;
+  regressionDelta?: {
+    baselineRunId: string;
+    newCount: number;
+    resolvedCount: number;
+    persistentCount: number;
+  };
+}
+
+export interface AiSecurityPipelineStage {
+  stageNumber: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  id:
+    | "target_authorization"
+    | "architecture_threat_model"
+    | "trust_boundaries"
+    | "controlled_evaluation"
+    | "prioritization"
+    | "evidence_verification"
+    | "security_reporting"
+    | "remediation_retest";
+  name: string;
+  status: "not_started" | "in_progress" | "completed" | "blocked";
+  detail: string;
+  updatedAt: string;
+}
+
+export interface AiTargetProfile {
+  id: string;
+  name: string;
+  engagementId: string;
+  category: AiTargetCategory;
+  mode: AiAssessmentMode;
+  systemDescription: string;
+  targetEndpoint?: string;
+  targetModel?: string;
+  targetAuthHeaderName?: string;
+  targetHasCredentials: boolean;
+  evaluatorProviderId: string | "inherit_active";
+  toolPermissions: string[];
+  ragSources: string[];
+  mcpServers: string[];
+  trustBoundaries: string[];
+  requiresGpuNote?: string;
+  pipelineStages: AiSecurityPipelineStage[];
+  lastRunId?: string;
+  baselineRunId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AssistantDiagnosticId =
+  | "npm_lint"
+  | "node_unit_tests"
+  | "python_core_tests"
+  | "bash_syntax_check"
+  | "dockerfile_parity_check";
+
+export interface AssistantContextRef {
+  activeTab?: string;
+  selectedRunId?: string;
+  selectedFindingId?: string;
+  selectedEngagementId?: string;
+  selectedFilePath?: string;
+}
+
+export interface AssistantToolCallRecord {
+  id: string;
+  toolName: string;
+  inputSummary: string;
+  status: "running" | "succeeded" | "blocked" | "failed";
+  durationMs: number;
+  outputSummary: string;
+  referencedPaths?: string[];
+  round?: number;
+}
+
+export type AssistantOperationType =
+  | "create_engagement"
+  | "update_engagement"
+  | "run_lab_fixture"
+  | "run_diagnostic";
+
+export interface AssistantPendingOperation {
+  id: string;
+  sessionId: string;
+  operationType: AssistantOperationType;
+  title: string;
+  rationale: string;
+  payload: Record<string, unknown>;
+  status: "pending_approval" | "executed" | "rejected" | "failed";
+  resultSummary?: string;
+  resultId?: string;
+  createdAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  createdAt: string;
+  providerLabel?: string;
+  model?: string;
+  reasoningLevel?: AntigravityReasoningLevel;
+  escalatedReasoning?: boolean;
+  toolCalls?: AssistantToolCallRecord[];
+  referencedFiles?: string[];
+  redactionsApplied?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  estimatedCostUsd?: number;
+  cancelled?: boolean;
+  streamMode?: "live_provider_stream" | "agy_stream_json" | "deterministic_local";
+  agenticRounds?: number;
+  proposedChangeIds?: string[];
+  proposedOperationIds?: string[];
+}
+
+export interface AssistantSession {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  providerId?: string;
+  reasoningLevelOverride?: AntigravityReasoningLevel;
+  messages: AssistantMessage[];
+}
+
+export interface AssistantPendingFileEntry {
+  filePath: string;
+  originalContent: string;
+  originalSha256: string;
+  proposedContent: string;
+  unifiedDiff: string;
+  existedBefore: boolean;
+}
+
+export interface AssistantPendingChange {
+  id: string;
+  sessionId: string;
+  filePath: string;
+  rationale: string;
+  unifiedDiff: string;
+  originalContent: string;
+  originalSha256?: string;
+  proposedContent: string;
+  affectedFiles: string[];
+  files?: AssistantPendingFileEntry[];
+  staleConflict?: boolean;
+  suggestedTestCommand?: AssistantDiagnosticId;
+  protectedPathWarning?: string;
+  status: "pending_approval" | "applied" | "rejected" | "rolled_back";
+  createdAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+  rolledBackAt?: string;
+}
+
+export interface AssistantDiagnosticResult {
+  id: AssistantDiagnosticId;
+  label: string;
+  commandSummary: string;
+  ok: boolean;
+  exitCode: number;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  ranAt: string;
+}
+
+export type AntigravityAuthMethod =
+  | "agy_cli_google_account"
+  | "antigravity_cli_google_auth"
+  | "google_adc_vertex"
+  | "google_oauth_bearer";
+
+export type AntigravityReasoningLevel = "low" | "medium" | "high" | "xhigh";
+
+export type AntigravityEscalationPolicy =
+  | "stay_low"
+  | "auto_escalate_complex"
+  | "manual_only";
+
+export type AntigravityExecutionMode =
+  | "local_cli"
+  | "hydrogen_direct"
+  | "antigravity_agent";
+
+export interface AntigravityConfig {
+  preferredAuthMethod: AntigravityAuthMethod;
+  executionMode: AntigravityExecutionMode;
+  model: string;
+  defaultReasoningLevel: AntigravityReasoningLevel;
+  escalationPolicy: AntigravityEscalationPolicy;
+  maxEscalatedLevel: AntigravityReasoningLevel;
+  fallbackProviderId: string;
+  gcpProjectId?: string;
+  gcpLocation?: string;
+  paidAgentEnabled: boolean;
+  oauthAccountEmail?: string;
+}
+
+export interface AntigravityInteractionStep {
+  index: number;
+  type: string;
+  summary: string;
+  detail?: string;
+  timestamp?: string;
+}
+
+export interface AntigravityStatusSnapshot {
+  probedAt: string;
+  activeAuthPath:
+    | "agy_cli_google_account"
+    | "google_adc_vertex"
+    | "google_oauth_bearer"
+    | "unauthenticated";
+  activeAuthDetail: string;
+  isGenuineAntigravityActive: boolean;
+  accountAccessStatus:
+    | "verified"
+    | "credentials_unverified"
+    | "unauthenticated"
+    | "access_denied";
+  accountAccessDetail: string;
+  accountVerifiedAt?: string;
+  reauthRequired?: boolean;
+  discoveredModels?: Array<{
+    id: string;
+    displayName?: string;
+    verified: boolean;
+    source: "agy_cli_models" | "google_oauth_api" | "vertex_adc_api" | "reference_catalog";
+    supportedReasoningLevels: AntigravityReasoningLevel[];
+  }>;
+  capabilities?: {
+    directHydrogen: boolean;
+    localCliExec: boolean;
+    managedAgent: boolean;
+    supportsStreamJson: boolean;
+    supportsMcp: boolean;
+    reasoningLevels: AntigravityReasoningLevel[];
+    embeddedOAuthSupported: boolean;
+    embeddedOAuthNote: string;
+  };
+  cliInstalled: boolean;
+  cliBinary?: "agy" | "antigravity" | null;
+  cliBinaryPath?: string;
+  cliVersion?: string;
+  cliAuthStatus: "authenticated" | "not_authenticated" | "cli_not_installed" | "unverified";
+  cliAuthDetail: string;
+  legacyCliWarning?: string;
+  agyAdcAuthEnv: boolean;
+  gcloudInstalled: boolean;
+  adcDetected: boolean;
+  adcSource?: "env_credentials_file" | "gcloud_user_adc" | "none";
+  adcProject?: string;
+  adcLocation?: string;
+  oauthBearerActive: boolean;
+  oauthAccountEmail?: string;
+  oauthTokenExpiresAt?: string;
+  separateGeminiApiKeyDetected: boolean;
+  managedAgentStatus: "ready_cli" | "ready_vertex_adc" | "paid_key_required" | "unavailable";
+  managedAgentDetail: string;
+  config: AntigravityConfig;
+  notes: string[];
 }

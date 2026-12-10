@@ -1,5 +1,11 @@
 {
-  "name": "AI-VAPT 2.0 — Unified Application Security Assessment Platform",
-  "description": "Unified AI-powered application security assessment platform covering Web, API, Bug Bounty governance, Source-Code SAST/SCA/SBOM, Desktop, Mobile, Binary hardening, Container, Cloud/IaC, and DevSecOps security.",
-  "requestFramePermissions": []
+  "name": "AI-VAPT 3.0 — Unified Application Security Assessment Platform",
+  "description": "AI-VAPT 3.0 preview: unified local-first application security assessment with preserved Strix execution, fail-closed scope governance, 23 security tools, AI/ML static and controlled lab evaluation, official Antigravity integration, and approval-gated remediation assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API",
+    "MAJOR_CAPABILITY_OFFICIAL_ANTIGRAVITY_AGY",
+    "MAJOR_CAPABILITY_AI_SECURITY_LAB",
+    "MAJOR_CAPABILITY_APPROVAL_GATED_ASSISTANT"
+  ]
 }

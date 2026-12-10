@@ -1,4 +1,4 @@
-# AI-VAPT 2.0 Local-First Operations Console & Static Security Platform
+# AI-VAPT 3.0 Local-First Operations Console & Static Security Platform
 # Preserves containers/Dockerfile for the isolated Python Strix pentest sandbox
 # and Dockerfile.gateway for the local Python 3.12 Strix Gateway sidecar.
 
@@ -37,7 +37,7 @@ COPY --from=builder /app/server.ts ./server.ts
 COPY containers/Dockerfile.sandbox ./containers/Dockerfile.sandbox
 
 # Verify Node 22 native TypeScript stripping loads server modules cleanly
-RUN node -e "import('./server/store.ts').then(() => console.log('AI-VAPT 2.0 runtime check OK'))"
+RUN node -e "import('./server/store.ts').then(() => console.log('AI-VAPT 3.0 runtime check OK'))"
 
 RUN mkdir -p /app/.ai_vapt_state /app/logs \
     && chown -R node:node /app

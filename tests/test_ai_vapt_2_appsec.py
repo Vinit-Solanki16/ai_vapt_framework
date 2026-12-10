@@ -12,13 +12,15 @@ from strix.core.appsec import (
 
 
 def test_python_static_text_rules_detect_sast_iac_container_and_ci() -> None:
-    sample = """\
-cursor.execute(f"SELECT * FROM users WHERE name = '{name}'")
-FROM python:latest
-cidr_blocks = ["0.0.0.0/0"]
-permissions: write-all
-android:debuggable="true"
-"""
+    sample = "\n".join(
+        [
+            'cursor.execute(f"SELECT * FROM users WHERE name = \'{name}\'")',
+            "FROM python:latest",
+            'cidr_blocks = ["0.0.0.0/0"]',
+            "permissions: write-all",
+            'android:debuggable="true"',
+        ]
+    )
     findings = analyze_text_artifact("sample_bundle.txt", sample)
     domains = {f.domain for f in findings}
     assert "source_code" in domains

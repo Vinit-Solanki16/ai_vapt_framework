@@ -1,6 +1,11 @@
-import type { AiProviderConfig, ConfidentialityConfig } from "../types.ts";
+import type { AiProviderConfig, AntigravityConfig, ConfidentialityConfig } from "../types.ts";
 import { validateProviderBaseUrl } from "./confidentiality.ts";
 import { getProviderCredentialWithSource } from "./credentialVault.ts";
+import {
+  invokeHydrogenInteraction,
+  testAntigravityProviderConnection,
+  verifyAntigravityAccountAndDiscoverModels,
+} from "./antigravityClient.ts";
 
 export interface ProviderTestResult {
   reachable: boolean;
@@ -56,6 +61,7 @@ const COST_PER_MILLION_TOKENS: Record<string, { inUsd: number; outUsd: number }>
   openai: { inUsd: 0.15, outUsd: 0.6 },
   anthropic: { inUsd: 3.0, outUsd: 15.0 },
   google: { inUsd: 0.1, outUsd: 0.4 },
+  google_antigravity: { inUsd: 0, outUsd: 0 },
   ollama: { inUsd: 0, outUsd: 0 },
   cloud_hosted: { inUsd: 0, outUsd: 0 },
 };
@@ -117,7 +123,7 @@ function buildAuthHeaders(provider: AiProviderConfig, apiKey?: string): Record<s
   }
   if (provider.provider === "openrouter") {
     headers["HTTP-Referer"] = "https://ai-vapt.local";
-    headers["X-Title"] = "AI-VAPT 2.0";
+    headers["X-Title"] = "AI-VAPT 3.0";
   }
   return headers;
 }
@@ -142,8 +148,69 @@ function formatHttpError(providerName: string, status: number, bodySnippet: stri
  */
 export async function verifyProviderConnection(
   provider: AiProviderConfig,
-  mode: "connectivity" | "inference" = "connectivity"
+  mode: "connectivity" | "inference" = "connectivity",
+  antigravityConfig?: AntigravityConfig
 ): Promise<ProviderTestResult> {
+  if (provider.provider === "google_antigravity") {
+    const cfg: AntigravityConfig = antigravityConfig || {
+      preferredAuthMethod: "agy_cli_google_account",
+      executionMode: "local_cli",
+      model: provider.model || "gemini-4-hydrogen",
+      defaultReasoningLevel: "low",
+      escalationPolicy: "auto_escalate_complex",
+      maxEscalatedLevel: "high",
+      fallbackProviderId: "provider-openrouter",
+      paidAgentEnabled: false,
+    };
+    if (mode === "connectivity") {
+      const probe = await testAntigravityProviderConnection(provider, cfg);
+      return {
+        reachable: probe.ok,
+        inferenceVerified: false,
+        status: probe.status || (probe.ok ? "reachable" : "unconfigured"),
+        latencyMs: probe.latencyMs,
+        message: probe.detail,
+      };
+    }
+    const started = Date.now();
+    const res = await invokeHydrogenInteraction({
+      prompt: "Health check. Reply with OK.",
+      systemInstruction: "Reply with the single word OK.",
+      config: cfg,
+      confidentiality: {
+        redactSecretsBeforeExternalAi: true,
+        redactEmailsAndPii: true,
+        redactInternalIps: true,
+        blockSourceUploadToPaidCloud: false,
+        localOnlyForSensitiveArtifacts: false,
+      },
+      explicitReasoningOverride: "low",
+    });
+    const latencyMs = Date.now() - started;
+    if (!res.ok) {
+      return {
+        reachable: false,
+        inferenceVerified: false,
+        status: res.rateLimited ? "error" : "unconfigured",
+        latencyMs,
+        message: res.error || "Google Antigravity / Hydrogen inference check failed.",
+      };
+    }
+    return {
+      reachable: true,
+      inferenceVerified: true,
+      status: "reachable",
+      latencyMs,
+      modelConfirmed: res.model,
+      usage: {
+        promptTokens: res.promptTokens,
+        completionTokens: res.completionTokens,
+        estimatedCostUsd: 0,
+      },
+      message: `Verified ${res.model} via ${res.authPathUsed} (reasoning: ${res.reasoningLevel}) in ${latencyMs}ms.`,
+    };
+  }
+
   const cred = getProviderCredentialWithSource(provider.id);
   const apiKey = cred.apiKey;
 
@@ -267,6 +334,8 @@ export async function invokeProviderChat(
     timeoutMs?: number;
     confidentiality?: ConfidentialityConfig;
     skipPolicyCheck?: boolean;
+    antigravityConfig?: AntigravityConfig;
+    signal?: AbortSignal;
   }
 ): Promise<ProviderChatResult> {
   if (!options?.skipPolicyCheck && options?.confidentiality) {
@@ -282,6 +351,58 @@ export async function invokeProviderChat(
         error: gate.reason,
       };
     }
+  }
+
+  if (provider.provider === "google_antigravity") {
+    const systemPrompt = messages
+      .filter((m) => m.role === "system")
+      .map((m) => m.content)
+      .join("\n");
+    const userPrompt = messages
+      .filter((m) => m.role === "user")
+      .map((m) => m.content)
+      .join("\n\n");
+    const cfg: AntigravityConfig = options?.antigravityConfig || {
+      preferredAuthMethod: "agy_cli_google_account",
+      executionMode: "local_cli",
+      model: provider.model || "gemini-4-hydrogen",
+      defaultReasoningLevel: "low",
+      escalationPolicy: "auto_escalate_complex",
+      maxEscalatedLevel: "high",
+      fallbackProviderId: "provider-openrouter",
+      paidAgentEnabled: false,
+    };
+    const res = await invokeHydrogenInteraction({
+      prompt: userPrompt,
+      systemInstruction: systemPrompt || undefined,
+      config: cfg,
+      confidentiality: options?.confidentiality || {
+        redactSecretsBeforeExternalAi: true,
+        redactEmailsAndPii: true,
+        redactInternalIps: true,
+        blockSourceUploadToPaidCloud: false,
+        localOnlyForSensitiveArtifacts: false,
+      },
+      signal: options?.signal,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        promptTokens: res.promptTokens,
+        completionTokens: res.completionTokens,
+        estimatedCostUsd: 0,
+        httpStatus: res.rateLimited ? 429 : undefined,
+        error: res.error || "Google Antigravity / Hydrogen inference failed.",
+      };
+    }
+    return {
+      ok: true,
+      content: res.text,
+      promptTokens: res.promptTokens,
+      completionTokens: res.completionTokens,
+      estimatedCostUsd: 0,
+      httpStatus: 200,
+    };
   }
 
   const cred = getProviderCredentialWithSource(provider.id);
@@ -427,12 +548,300 @@ export async function invokeProviderChat(
 }
 
 /**
+ * Genuine real-time token streaming for OpenAI-compatible and Anthropic providers,
+ * respecting confidentiality policies, timeouts, and AbortSignal cancellation.
+ */
+export async function streamProviderChat(
+  provider: AiProviderConfig,
+  messages: Array<{ role: "system" | "user"; content: string }>,
+  options: {
+    maxTokens?: number;
+    timeoutMs?: number;
+    confidentiality?: ConfidentialityConfig;
+    skipPolicyCheck?: boolean;
+    signal?: AbortSignal;
+    onToken: (delta: string) => void;
+  }
+): Promise<ProviderChatResult & { streamed: boolean; cancelled?: boolean }> {
+  if (!options.skipPolicyCheck && options.confidentiality) {
+    const gate = checkProviderPolicyAndBudget(provider, options.confidentiality);
+    if (!gate.allowed) {
+      return {
+        ok: false,
+        streamed: false,
+        promptTokens: 0,
+        completionTokens: 0,
+        estimatedCostUsd: 0,
+        budgetBlocked: gate.budgetBlocked,
+        confidentialityBlocked: gate.confidentialityBlocked,
+        error: gate.reason,
+      };
+    }
+  }
+
+  const cred = getProviderCredentialWithSource(provider.id);
+  const apiKey = cred.apiKey;
+  if (provider.provider !== "ollama" && !apiKey) {
+    return {
+      ok: false,
+      streamed: false,
+      promptTokens: 0,
+      completionTokens: 0,
+      estimatedCostUsd: 0,
+      error: `No API key configured for ${provider.name}.`,
+    };
+  }
+
+  const endpointCheck = validateProviderBaseUrl(provider.baseUrl, provider.provider);
+  if (!endpointCheck.allowed || !endpointCheck.normalizedUrl) {
+    return {
+      ok: false,
+      streamed: false,
+      promptTokens: 0,
+      completionTokens: 0,
+      estimatedCostUsd: 0,
+      error: endpointCheck.reason,
+    };
+  }
+
+  if (options.signal?.aborted) {
+    return {
+      ok: false,
+      streamed: false,
+      cancelled: true,
+      promptTokens: 0,
+      completionTokens: 0,
+      estimatedCostUsd: 0,
+      error: "Request cancelled before streaming started.",
+    };
+  }
+
+  const baseUrl = endpointCheck.normalizedUrl;
+  const headers = buildAuthHeaders(provider, apiKey);
+  const maxTokens = options.maxTokens ?? 1024;
+  const timeoutMs = options.timeoutMs ?? 45_000;
+
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let fullText = "";
+  let promptTokens = 0;
+  let completionTokens = 0;
+
+  try {
+    const isAnthropic = provider.provider === "anthropic";
+    const url = isAnthropic ? `${baseUrl}/messages` : `${baseUrl}/chat/completions`;
+    const body = isAnthropic
+      ? {
+          model: provider.model,
+          max_tokens: maxTokens,
+          stream: true,
+          system: messages.filter((m) => m.role === "system").map((m) => m.content).join("\n") || undefined,
+          messages: messages
+            .filter((m) => m.role === "user")
+            .map((m) => ({ role: "user", content: m.content })),
+        }
+      : {
+          model: provider.model,
+          temperature: 0.1,
+          max_tokens: maxTokens,
+          stream: true,
+          messages,
+        };
+
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { ...headers, Accept: "text/event-stream, application/json" },
+      signal: controller.signal,
+      body: JSON.stringify(body),
+    });
+
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      return {
+        ok: false,
+        streamed: false,
+        promptTokens: 0,
+        completionTokens: 0,
+        estimatedCostUsd: 0,
+        httpStatus: resp.status,
+        error: formatHttpError(provider.name, resp.status, text),
+      };
+    }
+
+    const contentType = (resp.headers.get("content-type") || "").toLowerCase();
+    // Some local proxies ignore stream:true and return standard JSON
+    if (contentType.includes("application/json")) {
+      const data = (await resp.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        content?: Array<{ text?: string }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number };
+      };
+      const content = isAnthropic
+        ? data.content?.map((c) => c.text || "").join("\n").trim() || ""
+        : data.choices?.[0]?.message?.content?.trim() || "";
+      if (content) options.onToken(content);
+      promptTokens = data.usage?.prompt_tokens ?? data.usage?.input_tokens ?? Math.ceil(JSON.stringify(messages).length / 4);
+      completionTokens = data.usage?.completion_tokens ?? data.usage?.output_tokens ?? Math.ceil(content.length / 4);
+      return {
+        ok: true,
+        streamed: false,
+        content,
+        promptTokens,
+        completionTokens,
+        estimatedCostUsd: estimateTokenCostUsd(provider.provider, provider.tier, promptTokens, completionTokens),
+        httpStatus: resp.status,
+      };
+    }
+
+    if (!resp.body) {
+      return {
+        ok: false,
+        streamed: false,
+        promptTokens: 0,
+        completionTokens: 0,
+        estimatedCostUsd: 0,
+        error: `${provider.name} returned an empty response body.`,
+      };
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      if (options.signal?.aborted) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancel error
+        }
+        return {
+          ok: false,
+          streamed: true,
+          cancelled: true,
+          content: fullText,
+          promptTokens,
+          completionTokens: Math.ceil(fullText.length / 4),
+          estimatedCostUsd: 0,
+          error: "Streaming cancelled by operator.",
+        };
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || !line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(payload) as Record<string, unknown>;
+          if (isAnthropic) {
+            if (parsed.type === "content_block_delta") {
+              const delta = (parsed.delta as { text?: string } | undefined)?.text;
+              if (typeof delta === "string" && delta.length > 0) {
+                fullText += delta;
+                options.onToken(delta);
+              }
+            } else if (parsed.type === "message_start") {
+              const usage = (parsed.message as { usage?: { input_tokens?: number } } | undefined)?.usage;
+              if (usage?.input_tokens) promptTokens = usage.input_tokens;
+            } else if (parsed.type === "message_delta") {
+              const usage = parsed.usage as { output_tokens?: number } | undefined;
+              if (usage?.output_tokens) completionTokens = usage.output_tokens;
+            }
+          } else {
+            const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined;
+            const delta = choices?.[0]?.delta?.content;
+            if (typeof delta === "string" && delta.length > 0) {
+              fullText += delta;
+              options.onToken(delta);
+            }
+            const usage = parsed.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+            if (usage?.prompt_tokens) promptTokens = usage.prompt_tokens;
+            if (usage?.completion_tokens) completionTokens = usage.completion_tokens;
+          }
+        } catch {
+          // Ignore malformed SSE comment/keepalive frames
+        }
+      }
+    }
+
+    if (promptTokens === 0) {
+      promptTokens = Math.ceil(messages.map((m) => m.content).join("\n").length / 4);
+    }
+    if (completionTokens === 0) {
+      completionTokens = Math.ceil(fullText.length / 4);
+    }
+    return {
+      ok: true,
+      streamed: true,
+      content: fullText,
+      promptTokens,
+      completionTokens,
+      estimatedCostUsd: estimateTokenCostUsd(provider.provider, provider.tier, promptTokens, completionTokens),
+      httpStatus: resp.status,
+    };
+  } catch (err) {
+    const cancelled = Boolean(options.signal?.aborted);
+    return {
+      ok: false,
+      streamed: fullText.length > 0,
+      cancelled,
+      content: fullText || undefined,
+      promptTokens,
+      completionTokens: Math.ceil(fullText.length / 4),
+      estimatedCostUsd: 0,
+      error: cancelled
+        ? "Streaming cancelled by operator."
+        : `${provider.name} stream failed: ${err instanceof Error ? err.message : "network error"}`,
+    };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onExternalAbort);
+  }
+}
+
+/**
  * Discovers available models from the configured provider endpoint.
  * Enforces SSRF fail-closed endpoint validation and never fabricates model lists.
  */
 export async function discoverProviderModels(
-  provider: AiProviderConfig
+  provider: AiProviderConfig,
+  antigravityConfig?: AntigravityConfig
 ): Promise<ModelDiscoveryResult> {
+  if (provider.provider === "google_antigravity") {
+    const cfg: AntigravityConfig = antigravityConfig || {
+      preferredAuthMethod: "agy_cli_google_account",
+      executionMode: "local_cli",
+      model: provider.model || "gemini-4-hydrogen",
+      defaultReasoningLevel: "low",
+      escalationPolicy: "auto_escalate_complex",
+      maxEscalatedLevel: "high",
+      fallbackProviderId: "provider-openrouter",
+      paidAgentEnabled: false,
+    };
+    const started = Date.now();
+    const verified = await verifyAntigravityAccountAndDiscoverModels(cfg);
+    const verifiedModels = verified.discoveredModels.filter((m) => m.verified);
+    return {
+      ok: verified.ok && verifiedModels.length > 0,
+      models: verifiedModels.map((m) => ({
+        id: m.id,
+        name: `${m.displayName || m.id} (${m.source})`,
+        free: false,
+        contextLength: 1000000,
+      })),
+      latencyMs: Date.now() - started,
+      message: verified.detail,
+    };
+  }
+
   const cred = getProviderCredentialWithSource(provider.id);
   const apiKey = cred.apiKey;
 

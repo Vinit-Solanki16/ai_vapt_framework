@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# AI-VAPT 2.0 — Local-First Unified Platform Launcher
+# AI-VAPT 3.0 — Local-First Unified Platform Launcher
 # ==============================================================================
 # Manages BOTH:
-#   1. AI-VAPT 2.0 Operations Console       (Node.js + React, default port 3000)
+#   1. AI-VAPT 3.0 Operations Console       (Node.js + React, default port 3000)
 #   2. Local Python Strix Gateway API       (FastAPI/uvicorn, default port 8000)
 # Automatically provisions a 0600 shared internal IPC token so Console <-> Gateway
 # communicate securely without any commercial Strix subscription or manual key.
@@ -132,7 +132,7 @@ cleanup_stale_pids() {
 }
 
 cmd_setup() {
-    log_step "Running AI-VAPT 2.0 Local-First Unified Setup..."
+    log_step "Running AI-VAPT 3.0 Local-First Unified Setup..."
     bash "$SCRIPT_DIR/setup.sh" "$@"
 }
 
@@ -257,7 +257,7 @@ cmd_start() {
     local target_gw_port="${gateway_port:-${STRIX_WEB_PORT:-$DEFAULT_GATEWAY_PORT}}"
 
     if ! command -v node >/dev/null 2>&1; then
-        log_error "Node.js 20+ is required to run AI-VAPT 2.0 Unified Console. Run './ai-vapt.sh setup' first."
+        log_error "Node.js 20+ is required to run AI-VAPT 3.0 Unified Console. Run './ai-vapt.sh setup' first."
         exit 1
     fi
 
@@ -277,11 +277,11 @@ cmd_start() {
         fi
     fi
 
-    # 2. Start AI-VAPT 2.0 Operations Console
+    # 2. Start AI-VAPT 3.0 Operations Console
     local existing_console
     existing_console=$(get_active_console_pid)
     if [ -n "$existing_console" ]; then
-        log_warn "AI-VAPT 2.0 Operations Console is already running (PID: ${existing_console})."
+        log_warn "AI-VAPT 3.0 Operations Console is already running (PID: ${existing_console})."
         echo -e "  Console UI: ${CYAN}http://${target_console_host}:${target_console_port}/${RESET}"
         return 0
     fi
@@ -302,7 +302,7 @@ cmd_start() {
         server_cmd=(node server.ts)
     fi
 
-    log_step "Starting AI-VAPT 2.0 Operations Console on ${target_console_host}:${target_console_port}..."
+    log_step "Starting AI-VAPT 3.0 Operations Console on ${target_console_host}:${target_console_port}..."
 
     if [ "$run_mode" = "foreground" ]; then
         echo "$$" > "$CONSOLE_PID_FILE"
@@ -334,9 +334,9 @@ cmd_start() {
         done
 
         if [ "$ready" = true ]; then
-            log_success "AI-VAPT 2.0 Local-First Platform is running!"
+            log_success "AI-VAPT 3.0 Local-First Platform is running!"
             echo -e "\n${BOLD}==============================================================================${RESET}"
-            echo -e "  ${GREEN}● AI-VAPT 2.0 Operations Console${RESET}"
+            echo -e "  ${GREEN}● AI-VAPT 3.0 Operations Console${RESET}"
             echo -e "  • Web Console:      ${CYAN}http://${target_console_host}:${target_console_port}/${RESET}"
             echo -e "  • Health Endpoint:  ${CYAN}http://127.0.0.1:${target_console_port}/api/v2/health${RESET}"
             echo -e "  • Console PID:      ${BOLD}${console_pid}${RESET}"
@@ -346,7 +346,7 @@ cmd_start() {
             echo -e "  • Commands:         ${BOLD}./ai-vapt.sh status${RESET} | ${BOLD}./ai-vapt.sh logs${RESET} | ${BOLD}./ai-vapt.sh stop${RESET}"
             echo -e "${BOLD}==============================================================================${RESET}\n"
         else
-            log_error "AI-VAPT 2.0 Console failed health check within ${wait_timeout}s."
+            log_error "AI-VAPT 3.0 Console failed health check within ${wait_timeout}s."
             tail -n 25 "$CONSOLE_LOG_FILE" 2>/dev/null || true
             if ! kill -0 "$console_pid" 2>/dev/null; then
                 rm -f "$CONSOLE_PID_FILE"
@@ -380,12 +380,12 @@ stop_pid_gracefully() {
 
 cmd_stop() {
     load_env "$ENV_FILE"
-    log_step "Stopping AI-VAPT 2.0 Services..."
+    log_step "Stopping AI-VAPT 3.0 Services..."
     local stopped=false
 
     local cpid
     cpid=$(get_active_console_pid)
-    if [ -n "$cpid" ] && stop_pid_gracefully "AI-VAPT 2.0 Console" "$cpid"; then
+    if [ -n "$cpid" ] && stop_pid_gracefully "AI-VAPT 3.0 Console" "$cpid"; then
         stopped=true
     fi
 
@@ -398,10 +398,10 @@ cmd_stop() {
     rm -f "$CONSOLE_PID_FILE" "$GATEWAY_PID_FILE" "$LEGACY_PID_FILE"
 
     if [ "$stopped" = true ]; then
-        echo -e "\n${GREEN}● AI-VAPT 2.0 services stopped.${RESET}"
+        echo -e "\n${GREEN}● AI-VAPT 3.0 services stopped.${RESET}"
         echo -e "• Assessment records in ${BOLD}.ai_vapt_state/${RESET} and ${BOLD}strix_runs/${RESET} are preserved.\n"
     else
-        log_info "No AI-VAPT 2.0 services were running."
+        log_info "No AI-VAPT 3.0 services were running."
     fi
 }
 
@@ -423,7 +423,7 @@ cmd_status() {
     gpid=$(get_active_gateway_pid)
 
     echo -e "\n${BOLD}==============================================================================${RESET}"
-    echo -e "${BOLD}             AI-VAPT 2.0 Local-First Platform — Service Status                ${RESET}"
+    echo -e "${BOLD}             AI-VAPT 3.0 Local-First Platform — Service Status                ${RESET}"
     echo -e "${BOLD}==============================================================================${RESET}"
 
     if [ -n "$cpid" ] || curl -sf -m 2 "http://127.0.0.1:${cport}/api/v2/health" >/dev/null 2>&1; then
@@ -474,7 +474,7 @@ cmd_logs() {
 
 cmd_help() {
     cat <<EOF
-AI-VAPT 2.0 — Local-First Unified Platform Launcher
+AI-VAPT 3.0 — Local-First Unified Platform Launcher
 
 Usage:
   ./ai-vapt.sh <command> [options]
@@ -493,7 +493,7 @@ Start Options:
   --gateway-port <port>   Local Python Strix Gateway port (default: 8000)
   -f, --foreground        Run Operations Console in foreground
   -d, --daemon            Run Operations Console in background (default)
-  --console-only          Start only the AI-VAPT 2.0 Console (skip Python Gateway)
+  --console-only          Start only the AI-VAPT 3.0 Console (skip Python Gateway)
 EOF
 }
 

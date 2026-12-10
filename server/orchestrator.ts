@@ -31,6 +31,7 @@ import {
   analyzeApiSpecifications,
   analyzeDevSecOpsArtifacts,
 } from "./engines/apiAndDevSecOpsAnalyzer.ts";
+import { analyzeAiSecurityArtifacts } from "./engines/aiSecurityAnalyzer.ts";
 import { correlateAndDeduplicateFindings } from "./engines/correlationEngine.ts";
 import { runIntegratedExternalSecurityTools } from "./engines/externalToolRunner.ts";
 import { enrichSbomWithOsvBatch } from "./engines/advisoryDatabase.ts";
@@ -148,7 +149,12 @@ function createRunRecorder(run: AssessmentRun) {
 function resolveAlgorithmSummary(findings: UnifiedFinding[]): AssessmentRun["telemetry"]["gap1AlgorithmUsed"] {
   const algos = new Set(findings.map((f) => f.gap1Algorithm).filter(Boolean));
   if (algos.size === 0) return "none";
-  if (algos.size === 1) return Array.from(algos)[0] as "GAP-1-validated" | "GAP-1-v2-generalized";
+  if (algos.size === 1) {
+    return Array.from(algos)[0] as
+      | "GAP-1-validated"
+      | "GAP-1-v2-generalized"
+      | "GAP-1-v2-ai-security";
+  }
   return "mixed";
 }
 
@@ -1439,6 +1445,29 @@ export async function startAssessmentAsync(
           filesAnalyzed = Math.max(res.filesAnalyzed, srcRes.filesAnalyzed);
           bytesAnalyzed = res.bytesAnalyzed;
           run.limitations.push(...res.warnings);
+          break;
+        }
+        case "ai_security": {
+          const aiRes = analyzeAiSecurityArtifacts(activeFiles, runId, { assessmentMode: "white_box" });
+          const textFilesForSec = activeFiles.filter(
+            (f) => !/\.(pkl|pickle|pt|pth|bin|ckpt|onnx|safetensors|gguf|h5|hdf5|keras)$/i.test(f.name)
+          );
+          const srcRes = textFilesForSec.length > 0 ? analyzeSourceCodeArtifacts(runId, textFilesForSec) : null;
+          findings = [
+            ...aiRes.findings,
+            ...(srcRes?.findings || [])
+              .filter((f) => f.origin === "secret_scanner")
+              .map((f) => ({
+                ...f,
+                domain: "ai_security" as const,
+                gap1Algorithm: "GAP-1-v2-ai-security" as const,
+              })),
+          ];
+          sbomComponents = srcRes?.sbomComponents || [];
+          filesAnalyzed = activeFiles.length;
+          bytesAnalyzed = activeFiles.reduce((acc, f) => acc + f.content.length, 0);
+          run.limitations.push(...aiRes.limitations);
+          run.untestedCategories.push(...aiRes.untestedCategories);
           break;
         }
         case "web_vapt":

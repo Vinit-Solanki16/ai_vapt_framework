@@ -1,4 +1,4 @@
-# AI-VAPT 2.0 Local-First Platform Compose Configuration
+# AI-VAPT 3.0 Local-First Platform Compose Configuration
 # Runs BOTH the Operations Console (port 3000) and the local Python 3.12
 # Strix Gateway (port 8000) with automatic shared internal IPC auth.
 # Optional DinD/socket sandbox execution:

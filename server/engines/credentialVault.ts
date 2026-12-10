@@ -23,6 +23,7 @@ const ENV_KEY_MAP: Record<string, string> = {
   "provider-openai": "OPENAI_API_KEY",
   "provider-anthropic": "ANTHROPIC_API_KEY",
   "provider-google": "GEMINI_API_KEY",
+  "provider-google-antigravity": "GEMINI_API_KEY",
   "provider-cloud-hosted": "LLM_API_KEY",
 };
 

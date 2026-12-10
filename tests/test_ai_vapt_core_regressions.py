@@ -8,7 +8,6 @@ import types
 import unittest
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -84,7 +83,8 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
             reasoning="Low",
         )
 
-        # Expected composite-score weighting: higher usability quality increases the score.
+        # Formula: effective_prob * (0.5 + 0.5 * quality_weight)
+        # HIGH=1.0 -> factor 1.0; MEDIUM=0.6 -> factor 0.8; LOW=0.3 -> factor 0.65
         s_high = self.scoring.calculate_composite_score({"cvss": 9.0, "exposure": 1.0}, high_assess)
         s_med = self.scoring.calculate_composite_score({"cvss": 9.0, "exposure": 1.0}, med_assess)
         s_low = self.scoring.calculate_composite_score({"cvss": 9.0, "exposure": 1.0}, low_assess)
@@ -104,15 +104,9 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
             {"id": "med-1", "cvss": 6.5},
         ]
         assessments = {
-            "low-1": ExploitAssessment(
-                candidate_id="low-1", usability_rank=UsabilityRank.LOW, reasoning="low"
-            ),
-            "crit-1": ExploitAssessment(
-                candidate_id="crit-1", usability_rank=UsabilityRank.HIGH, reasoning="high"
-            ),
-            "med-1": ExploitAssessment(
-                candidate_id="med-1", usability_rank=UsabilityRank.MEDIUM, reasoning="med"
-            ),
+            "low-1": ExploitAssessment(candidate_id="low-1", usability_rank=UsabilityRank.LOW, reasoning="low"),
+            "crit-1": ExploitAssessment(candidate_id="crit-1", usability_rank=UsabilityRank.HIGH, reasoning="high"),
+            "med-1": ExploitAssessment(candidate_id="med-1", usability_rank=UsabilityRank.MEDIUM, reasoning="med"),
         }
         ranked = self.scoring.rank_action_candidates(candidates, assessments)
         self.assertEqual([c["id"] for c in ranked], ["crit-1", "med-1", "low-1"])
@@ -120,9 +114,7 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
 
     def test_gap2_decision_engine_blocks_out_of_scope_and_pivots_after_k_failures(self) -> None:
         if not self.has_pydantic:
-            self.skipTest(
-                "pydantic is not installed in this container Python (requires Python 3.12 .venv)"
-            )
+            self.skipTest("pydantic is not installed in this container Python (requires Python 3.12 .venv)")
         DecisionEngine = self.de_engine.DecisionEngine
         ActionCandidate = self.de_schemas.ActionCandidate
         CandidateState = self.de_schemas.CandidateState
@@ -133,15 +125,9 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
             pivot_threshold=2,
             authorized_targets=["http://127.0.0.1:3001"],
         )
-        c_oos = ActionCandidate(
-            id="c-oos", target="https://unauthorized.example.com/login", endpoint="/login"
-        )
-        c_ok1 = ActionCandidate(
-            id="c-ok1", target="http://127.0.0.1:3001/rest/user/login", endpoint="/rest/user/login"
-        )
-        c_ok2 = ActionCandidate(
-            id="c-ok2", target="http://127.0.0.1:3001/api/Products", endpoint="/api/Products"
-        )
+        c_oos = ActionCandidate(id="c-oos", target="https://unauthorized.example.com/login", endpoint="/login")
+        c_ok1 = ActionCandidate(id="c-ok1", target="http://127.0.0.1:3001/rest/user/login", endpoint="/rest/user/login")
+        c_ok2 = ActionCandidate(id="c-ok2", target="http://127.0.0.1:3001/api/Products", endpoint="/api/Products")
         engine.initialize([c_oos, c_ok1, c_ok2])
 
         # Out-of-scope candidate must be blocked immediately
@@ -158,24 +144,16 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
         act2 = engine.record_outcome("c-ok1", Outcome.FAIL_BLOCKED, "blocked 2")
         self.assertEqual(act2.action, PivotActionType.REDIRECT)
         self.assertEqual(engine.current_candidate.id, "c-ok2")
-        self.assertTrue(
-            any(ev.type == "REDIRECT" and not ev.pivot_executed for ev in engine.pivot_events)
-        )
+        self.assertTrue(any(ev.type == "REDIRECT" and not ev.pivot_executed for ev in engine.pivot_events))
 
         # Pivot verification must require a concrete non-empty tool_invocation_id
         with self.assertRaises(ValueError):
             engine.record_pivot_verified("c-ok1", "c-ok2", tool_invocation_id="")
 
         engine.record_alternative_dispatched("c-ok1", "c-ok2", tool_name="ffuf")
-        engine.record_alternative_tool_started(
-            "c-ok2", tool_invocation_id="tool-inv-001", tool_name="ffuf"
-        )
-        engine.record_alternative_tool_completed(
-            "c-ok2", tool_invocation_id="tool-inv-001", outcome="completed", detail="HTTP 200"
-        )
-        verified_ev = engine.record_pivot_verified(
-            "c-ok1", "c-ok2", tool_invocation_id="tool-inv-001"
-        )
+        engine.record_alternative_tool_started("c-ok2", tool_invocation_id="tool-inv-001", tool_name="ffuf")
+        engine.record_alternative_tool_completed("c-ok2", tool_invocation_id="tool-inv-001", outcome="completed", detail="HTTP 200")
+        verified_ev = engine.record_pivot_verified("c-ok1", "c-ok2", tool_invocation_id="tool-inv-001")
         self.assertIsNotNone(verified_ev)
         self.assertTrue(verified_ev.pivot_executed)
         self.assertEqual(verified_ev.event, "PIVOT_VERIFIED")
@@ -185,23 +163,13 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
         import ast
 
         de_schema_src = (ROOT / "strix/core/decision_engine/schemas.py").read_text(encoding="utf-8")
-        for expected in (
-            "FAIL_TIMEOUT",
-            "FAIL_BLOCKED",
-            "FAIL_ERROR",
-            "REDIRECT",
-            "RETRY",
-            "ADVANCE",
-            "COMPLETE",
-        ):
+        for expected in ("FAIL_TIMEOUT", "FAIL_BLOCKED", "FAIL_ERROR", "REDIRECT", "RETRY", "ADVANCE", "COMPLETE"):
             self.assertIn(expected, de_schema_src)
         self.assertNotIn('FAILED = "', de_schema_src)
         self.assertNotIn('PIVOT = "', de_schema_src)
 
         # Verify DecisionEngine method parameter names via stdlib AST even when pydantic is absent
-        engine_tree = ast.parse(
-            (ROOT / "strix/core/decision_engine/engine.py").read_text(encoding="utf-8")
-        )
+        engine_tree = ast.parse((ROOT / "strix/core/decision_engine/engine.py").read_text(encoding="utf-8"))
         methods: dict[str, list[str]] = {}
         for node in ast.walk(engine_tree):
             if isinstance(node, ast.ClassDef) and node.name == "DecisionEngine":
@@ -284,9 +252,7 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 "status": "approved",
             }
         )
-        res_bad = self.scope_mod.validate_web_target(
-            "http://127.0.0.1:3001/", engagement_id="test-invalid-dates"
-        )
+        res_bad = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="test-invalid-dates")
         self.assertFalse(res_bad.authorized)
         self.assertEqual(res_bad.authorization_status, "REJECTED_ENGAGEMENT_INVALID_DATES")
 
@@ -305,9 +271,7 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 "status": "approved",
             }
         )
-        res_inv = self.scope_mod.validate_web_target(
-            "http://127.0.0.1:3001/", engagement_id="test-inverted-dates"
-        )
+        res_inv = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="test-inverted-dates")
         self.assertFalse(res_inv.authorized)
         self.assertEqual(res_inv.authorization_status, "REJECTED_ENGAGEMENT_INVALID_DATES")
 
@@ -323,9 +287,7 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 "status": "archived",
             }
         )
-        res_arch = self.scope_mod.validate_web_target(
-            "http://127.0.0.1:3001/", engagement_id="test-archived"
-        )
+        res_arch = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="test-archived")
         self.assertFalse(res_arch.authorized)
         self.assertEqual(res_arch.authorization_status, "REJECTED_ENGAGEMENT_UNAPPROVED")
 
@@ -344,23 +306,14 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 "status": "approved",
             }
         )
-        res_port_blocked = self.scope_mod.validate_web_target(
-            "http://127.0.0.1:8080/", engagement_id="test-port-policy"
-        )
+        res_port_blocked = self.scope_mod.validate_web_target("http://127.0.0.1:8080/", engagement_id="test-port-policy")
         self.assertFalse(res_port_blocked.authorized)
         self.assertEqual(res_port_blocked.authorization_status, "REJECTED_PORT_NOT_ALLOWED")
 
-        res_port_ok = self.scope_mod.validate_web_target(
-            "http://127.0.0.1:3001/", engagement_id="test-port-policy"
-        )
+        res_port_ok = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="test-port-policy")
         self.assertTrue(res_port_ok.authorized)
 
-        for eid in (
-            "test-invalid-dates",
-            "test-inverted-dates",
-            "test-archived",
-            "test-port-policy",
-        ):
+        for eid in ("test-invalid-dates", "test-inverted-dates", "test-archived", "test-port-policy"):
             self.scope_mod.delete_engagement(eid)
 
     def test_v28_run_status_schema_includes_authoritative_agent_hierarchy_and_metrics(self) -> None:
@@ -389,9 +342,7 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 }
             )
             created_ids.append("v30-missing-dates")
-            res = self.scope_mod.validate_web_target(
-                "http://127.0.0.1:3001/", engagement_id="v30-missing-dates"
-            )
+            res = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="v30-missing-dates")
             self.assertFalse(res.authorized)
             self.assertEqual(res.authorization_status, "REJECTED_ENGAGEMENT_INVALID_DATES")
 
@@ -411,9 +362,7 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 }
             )
             created_ids.append("v30-missing-ref")
-            res = self.scope_mod.validate_web_target(
-                "http://127.0.0.1:3001/", engagement_id="v30-missing-ref"
-            )
+            res = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="v30-missing-ref")
             self.assertFalse(res.authorized)
             self.assertEqual(res.authorization_status, "REJECTED_MISSING_AUTHORIZATION_REF")
 
@@ -433,9 +382,7 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 }
             )
             created_ids.append("v30-status-active")
-            res = self.scope_mod.validate_web_target(
-                "http://127.0.0.1:3001/", engagement_id="v30-status-active"
-            )
+            res = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="v30-status-active")
             self.assertFalse(res.authorized)
             self.assertEqual(res.authorization_status, "REJECTED_ENGAGEMENT_UNAPPROVED")
 
@@ -455,16 +402,12 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 }
             )
             created_ids.append("v30-empty-ports")
-            res = self.scope_mod.validate_web_target(
-                "http://127.0.0.1:3001/", engagement_id="v30-empty-ports"
-            )
+            res = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="v30-empty-ports")
             self.assertFalse(res.authorized)
             self.assertEqual(res.authorization_status, "REJECTED_PORT_NOT_ALLOWED")
 
             # 5. Explicit unknown engagement_id MUST fail closed (no fallback to default-local)
-            res = self.scope_mod.validate_web_target(
-                "http://127.0.0.1:3001/", engagement_id="unknown-eng-xyz"
-            )
+            res = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="unknown-eng-xyz")
             self.assertFalse(res.authorized)
             self.assertEqual(res.authorization_status, "REJECTED_UNKNOWN_ENGAGEMENT")
 
@@ -485,13 +428,9 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 }
             )
             created_ids.append("v30-ext-only")
-            res_local_mismatch = self.scope_mod.validate_web_target(
-                "http://127.0.0.1:3001/", engagement_id="v30-ext-only"
-            )
+            res_local_mismatch = self.scope_mod.validate_web_target("http://127.0.0.1:3001/", engagement_id="v30-ext-only")
             self.assertFalse(res_local_mismatch.authorized)
-            self.assertEqual(
-                res_local_mismatch.authorization_status, "REJECTED_HOST_NOT_IN_ENGAGEMENT"
-            )
+            self.assertEqual(res_local_mismatch.authorization_status, "REJECTED_HOST_NOT_IN_ENGAGEMENT")
 
             # 7. automation_policy="prohibited" fails closed for automated scans
             res_auto_blocked = self.scope_mod.validate_web_target(
@@ -500,42 +439,26 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
                 is_automated_scan=True,
             )
             self.assertFalse(res_auto_blocked.authorized)
-            self.assertEqual(
-                res_auto_blocked.authorization_status, "REJECTED_AUTOMATION_PROHIBITED"
-            )
+            self.assertEqual(res_auto_blocked.authorization_status, "REJECTED_AUTOMATION_PROHIBITED")
 
             # 8. validate_additional_authorized_host rejects forbidden, excluded, and out-of-scope hosts
             eng_ext = self.scope_mod.get_engagement("v30-ext-only")
-            ok_same, _ = self.scope_mod.validate_additional_authorized_host(
-                "staging.example.test", eng_ext
-            )
+            ok_same, _ = self.scope_mod.validate_additional_authorized_host("staging.example.test", eng_ext)
             self.assertTrue(ok_same)
-            ok_excl, _ = self.scope_mod.validate_additional_authorized_host(
-                "prod.example.test", eng_ext
-            )
+            ok_excl, _ = self.scope_mod.validate_additional_authorized_host("prod.example.test", eng_ext)
             self.assertFalse(ok_excl)
-            ok_gov, _ = self.scope_mod.validate_additional_authorized_host(
-                "portal.agency.gov", eng_ext
-            )
+            ok_gov, _ = self.scope_mod.validate_additional_authorized_host("portal.agency.gov", eng_ext)
             self.assertFalse(ok_gov)
-            ok_meta, _ = self.scope_mod.validate_additional_authorized_host(
-                "169.254.169.254", eng_ext
-            )
+            ok_meta, _ = self.scope_mod.validate_additional_authorized_host("169.254.169.254", eng_ext)
             self.assertFalse(ok_meta)
-            ok_oos, _ = self.scope_mod.validate_additional_authorized_host(
-                "other.attacker.test", eng_ext
-            )
+            ok_oos, _ = self.scope_mod.validate_additional_authorized_host("other.attacker.test", eng_ext)
             self.assertFalse(ok_oos)
 
             # 9. authorize_host_scope requires non-empty authorization_ref and rejects forbidden hosts
             with self.assertRaises(ValueError):
-                self.scope_mod.authorize_host_scope(
-                    "https://staging.example.test/", authorization_ref=""
-                )
+                self.scope_mod.authorize_host_scope("https://staging.example.test/", authorization_ref="")
             with self.assertRaises(ValueError):
-                self.scope_mod.authorize_host_scope(
-                    "https://portal.agency.gov/", authorization_ref="REF-INVALID"
-                )
+                self.scope_mod.authorize_host_scope("https://portal.agency.gov/", authorization_ref="REF-INVALID")
         finally:
             for eid in created_ids:
                 self.scope_mod.delete_engagement(eid)
@@ -595,7 +518,7 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
         mod_ast = ast.Module(body=[detect_fn_node], type_ignores=[])
         ast.fix_missing_locations(mod_ast)
         ns: dict[str, object] = {"datetime": __import__("datetime").datetime}
-        exec(compile(mod_ast, "<api_scope_reduction>", "exec"), ns)  # noqa: S102
+        exec(compile(mod_ast, "<api_scope_reduction>", "exec"), ns)
         detect_reduction = ns["_detect_python_scope_reduction"]
 
         base_eng = {
@@ -681,7 +604,7 @@ class TestOriginalStrixCoreRegressions(unittest.TestCase):
             "_CURRENT_ACTIVE_RUN_ID": "run-clean",
             "subprocess": _subprocess,
         }
-        exec(compile(term_mod_ast, "<api_term_proc>", "exec"), term_ns)  # noqa: S102
+        exec(compile(term_mod_ast, "<api_term_proc>", "exec"), term_ns)
         terminate_fn = term_ns["_terminate_run_process"]
 
         ok_stubborn, msg_stubborn = terminate_fn("run-stubborn", timeout=0.05)

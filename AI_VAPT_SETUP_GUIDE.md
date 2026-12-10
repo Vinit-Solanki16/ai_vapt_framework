@@ -147,7 +147,7 @@ GitHub Codespaces containers run with restricted capabilities that prevent runni
 # Start vulnerable lab container (OWASP Juice Shop)
 ./juice-shop.sh start
 
-# Start AI-VAPT Web Operations Console (default: background daemon on port 3000; Python Strix Gateway uses port 8000)
+# Start AI-VAPT Web Operations Console (default: background daemon on port 8000)
 ./ai-vapt.sh start       # (or ./start.sh)
 
 # Start in interactive foreground mode

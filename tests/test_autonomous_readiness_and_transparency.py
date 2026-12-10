@@ -44,7 +44,7 @@ def test_docker_unavailable_autonomous_rejected(test_client: TestClient):
         res = test_client.post(
             "/runs",
             json={
-                "target_url": "http://127.0.0.1:3000",
+                "target_url": "http://127.0.0.1:4280",
                 "mode": "autonomous",
                 "target_scope_acknowledged": True,
             },
@@ -136,7 +136,7 @@ def test_explicit_lightweight_scanner_selection(test_client: TestClient, tmp_pat
         res = test_client.post(
             "/runs",
             json={
-                "target_url": "http://127.0.0.1:3000",
+                "target_url": "http://127.0.0.1:4280",
                 "mode": "lightweight",
                 "target_scope_acknowledged": True,
             },

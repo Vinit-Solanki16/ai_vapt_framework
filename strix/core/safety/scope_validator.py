@@ -44,9 +44,17 @@ _BUILTIN_ENGAGEMENTS: dict[str, dict[str, Any]] = {
         "id": "default-local",
         "name": "Local Lab Environment",
         "authorization_ref": "LOCAL-LAB-BUILTIN-001",
-        "authorized_hosts": ["localhost", "127.0.0.1", "::1", "host.docker.internal"],
+        "authorized_hosts": [
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "host.docker.internal",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+        ],
         "excluded_hosts": ["169.254.169.254", "metadata.google.internal"],
-        "allowed_ports": [80, 443, 3000, 3001, 5000, 8000, 8080, 8888, 9191],
+        "allowed_ports": [80, 443, 3000, 3001, 4280, 5000, 8000, 8080, 8888, 9191],
         "valid_from": "2020-01-01T00:00:00Z",
         "valid_until": "2099-12-31T23:59:59Z",
         "automation_policy": "permitted_within_scope",
@@ -88,6 +96,12 @@ def _host_matches_pattern(host: str, pattern: str) -> bool:
         npat = (urlparse(npat).hostname or npat).lower().strip()
     if ":" in npat and not npat.startswith("[") and npat.count(":") == 1:
         npat = npat.split(":", 1)[0]
+    try:
+        if "/" in npat:
+            target_ip = ipaddress.ip_address(nhost.strip("[]"))
+            return target_ip in ipaddress.ip_network(npat, strict=False)
+    except ValueError:
+        pass
     if npat.startswith("*."):
         suffix = npat[2:]
         return nhost == suffix or nhost.endswith(f".{suffix}")
@@ -209,9 +223,9 @@ def _check_engagement_validity_window(
             f"Engagement '{eid}' authorization window has expired (valid_until={raw_until}).",
         )
 
-    automation_policy = (
-        str(eng.get("automation_policy") or eng.get("automationPolicy") or "").lower().strip()
-    )
+    automation_policy = str(
+        eng.get("automation_policy") or eng.get("automationPolicy") or ""
+    ).lower().strip()
     if is_automated_scan and automation_policy == "prohibited":
         return (
             False,
@@ -397,9 +411,7 @@ def authorize_host_scope(
     dt_from = _parse_iso_datetime(v_from)
     dt_until = _parse_iso_datetime(v_until)
     if dt_from is None or dt_until is None or dt_until <= dt_from:
-        raise ValueError(
-            "Valid non-inverted ISO-8601 valid_from and valid_until timestamps are required."
-        )
+        raise ValueError("Valid non-inverted ISO-8601 valid_from and valid_until timestamps are required.")
 
     eid = f"eng-{nhost.replace('.', '-')}"
     existing = get_engagement(eid)
@@ -739,10 +751,8 @@ def validate_web_target(
     # A02 Engagement Scope Enforcement
     if is_local:
         # Local lab target — never fall back to default-local if an explicit engagement_id was specified
-        eng = (
-            explicit_eng
-            if engagement_id
-            else (get_engagement("default-local") if allow_local_lab_default else None)
+        eng = explicit_eng if engagement_id else (
+            get_engagement("default-local") if allow_local_lab_default else None
         )
         if eng is None:
             return TargetValidationResult(

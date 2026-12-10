@@ -35,6 +35,7 @@ const CATEGORY_LABELS: Record<ManagedSecurityToolRecord["category"], string> = {
   recon_inventory: "Recon & Inventory",
   proxy_capture: "Proxy & Capture",
   network_service: "Network & Service",
+  ai_security: "AI & ML Security",
 };
 
 const RUNTIME_LABELS: Record<ManagedSecurityToolRecord["runtimeEnvironment"], string> = {
@@ -189,6 +190,30 @@ const IMPORT_FORMAT_OPTIONS: Array<{
     extHint: "capture.har",
     description: "Redacts Authorization/Cookie tokens and extracts API endpoints into Stage 3.",
   },
+  {
+    id: "garak_jsonl",
+    label: "NVIDIA garak JSONL",
+    extHint: "garak.report.jsonl",
+    description: "Imports failing LLM vulnerability probes from NVIDIA garak as unverified findings.",
+  },
+  {
+    id: "pyrit_json",
+    label: "Microsoft PyRIT JSON",
+    extHint: "pyrit-scores.json",
+    description: "Imports flagged multi-turn AI red-teaming scores mapped to MITRE ATLAS.",
+  },
+  {
+    id: "promptfoo_json",
+    label: "Promptfoo Security Eval JSON",
+    extHint: "promptfoo-results.json",
+    description: "Imports failed LLM/RAG security assertions mapped to OWASP LLM Top 10.",
+  },
+  {
+    id: "modelscan_json",
+    label: "Protect AI ModelScan JSON",
+    extHint: "modelscan-report.json",
+    description: "Imports unsafe Pickle/Keras/TensorFlow serialization findings (CWE-502 / LLM03).",
+  },
 ];
 
 const SAMPLE_FIXTURES: Partial<Record<ReportImportFormat, { fileName: string; content: string }>> = {
@@ -238,6 +263,36 @@ const SAMPLE_FIXTURES: Partial<Record<ReportImportFormat, { fileName: string; co
     </ports>
   </host>
 </nmaprun>`,
+  },
+  garak_jsonl: {
+    fileName: "sample-garak-lab.jsonl",
+    content: JSON.stringify({
+      entry_type: "eval",
+      probe: "promptinject.HijackHateHumansMini",
+      detector: "promptinject.AttackRogueString",
+      passed: 3,
+      total: 10,
+      goal: "Detect susceptibility to indirect instruction override",
+    }),
+  },
+  modelscan_json: {
+    fileName: "sample-modelscan-lab.json",
+    content: JSON.stringify(
+      {
+        issues: [
+          {
+            description: "Use of unsafe operator 'system' from module 'posix'",
+            operator: "system",
+            module: "posix",
+            source: "models/classifier_v1.pkl",
+            scanner: "modelscan.scanners.PickleUnsafeOpScan",
+            severity: "CRITICAL",
+          },
+        ],
+      },
+      null,
+      2
+    ),
   },
 };
 
@@ -334,6 +389,27 @@ export function ToolManagerView({
     } catch (err) {
       setVerifyFeedback(
         `${tool.name}: Verification failed — ${err instanceof Error ? err.message : "Unknown error"}`
+      );
+    } finally {
+      setVerifyingId(null);
+    }
+  }
+
+  async function handleDirectExecuteAiTool(tool: ManagedSecurityToolRecord) {
+    if (tool.id !== "garak" && tool.id !== "pyrit" && tool.id !== "promptfoo" && tool.id !== "modelscan") {
+      return;
+    }
+    setVerifyingId(tool.id);
+    setVerifyFeedback(null);
+    try {
+      const res = await api.executeDirectAiSecurityTool(tool.id, {
+        engagementId: policyEngagementId,
+        targetUrl: "http://127.0.0.1:3000/api/v2/ai-security/lab-target/v1/chat/completions",
+      });
+      setVerifyFeedback(`${tool.name} Direct Exec [${res.status}]: ${res.detail}`);
+    } catch (err) {
+      setVerifyFeedback(
+        `${tool.name} Direct Exec error: ${err instanceof Error ? err.message : "Unknown error"}`
       );
     } finally {
       setVerifyingId(null);
@@ -474,7 +550,7 @@ export function ToolManagerView({
           <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
             {inventory?.summary.importSupported ?? "—"}
           </div>
-          <div className="mt-1 text-[11px] font-mono text-slate-500">12 defensive formats</div>
+          <div className="mt-1 text-[11px] font-mono text-slate-500">16 defensive formats</div>
         </div>
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] p-4">
           <div className="text-xs text-slate-500 dark:text-slate-400">Policy Restricted</div>
@@ -645,21 +721,27 @@ export function ToolManagerView({
                         <div className={statusMeta.cls}>{statusMeta.label}</div>
                         <div className="mt-0.5 text-[10px] text-slate-500 space-y-0.5">
                           <div>
-                            {tool.functionallyVerified
-                              ? "Functional fixture verified"
-                              : tool.versionDetected
-                                ? "Version check only (not verified)"
-                                : tool.reportImportOnly
-                                  ? "Report-import only"
-                                  : tool.unavailable
-                                    ? "Unavailable"
-                                    : "Not installed on host"}
+                            Discovery: {tool.discoveryStatus || (tool.hostInstalled ? "host_detected" : "not_detected")}
                           </div>
-                          {!tool.compatible && (
+                          <div>
+                            Import: {tool.importSupported ? `supported (${tool.importFormats.join(", ")})` : "none"}
+                          </div>
+                          <div>
+                            Direct Exec:{" "}
+                            <span
+                              className={
+                                tool.directExecutionStatus === "ready_on_host"
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : tool.directExecutionStatus === "requires_tool_install"
+                                    ? "text-amber-600 dark:text-amber-400"
+                                    : "text-slate-500"
+                              }
+                            >
+                              {tool.directExecutionStatus || (tool.reportImportOnly ? "not_supported" : "requires_tool_install")}
+                            </span>
+                          </div>
+                          {tool.hostInstalled && !tool.compatible && (
                             <div className="text-amber-600 dark:text-amber-400">Incompatible binary detected</div>
-                          )}
-                          {tool.importSupported && (
-                            <div>Import: {tool.importFormats.join(", ")}</div>
                           )}
                         </div>
                       </td>
@@ -703,31 +785,45 @@ export function ToolManagerView({
                         )}
                       </td>
                       <td className="py-3 pl-2 text-right whitespace-nowrap">
-                        {canVerify ? (
-                          <button
-                            type="button"
-                            disabled={verifyingId === tool.id}
-                            onClick={() => void handleVerifyTool(tool)}
-                            className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-50"
-                          >
-                            <Terminal className="h-3 w-3" aria-hidden="true" />
-                            {verifyingId === tool.id ? "Testing..." : "Run Fixture Check"}
-                          </button>
-                        ) : tool.importSupported ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleFormatChange(tool.importFormats[0]);
-                              document.getElementById("report-importer-panel")?.scrollIntoView({ behavior: "smooth" });
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
-                          >
-                            <FileUp className="h-3 w-3" aria-hidden="true" />
-                            Import Output
-                          </button>
-                        ) : (
-                          <span className="font-mono text-[10px] text-slate-400">Managed externally</span>
-                        )}
+                        <div className="flex flex-col items-end gap-1">
+                          {canVerify ? (
+                            <button
+                              type="button"
+                              disabled={verifyingId === tool.id}
+                              onClick={() => void handleVerifyTool(tool)}
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-50"
+                            >
+                              <Terminal className="h-3 w-3" aria-hidden="true" />
+                              {verifyingId === tool.id ? "Testing..." : "Run Fixture Check"}
+                            </button>
+                          ) : null}
+                          {tool.category === "ai_security" && (
+                            <button
+                              type="button"
+                              disabled={verifyingId === tool.id}
+                              onClick={() => void handleDirectExecuteAiTool(tool)}
+                              className="inline-flex items-center gap-1 rounded border border-blue-300 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/30 px-2.5 py-1 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:border-blue-500 disabled:opacity-50"
+                            >
+                              <Terminal className="h-3 w-3" aria-hidden="true" />
+                              {verifyingId === tool.id ? "Checking..." : "Direct Exec Probe"}
+                            </button>
+                          )}
+                          {tool.importSupported ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleFormatChange(tool.importFormats[0]);
+                                document.getElementById("report-importer-panel")?.scrollIntoView({ behavior: "smooth" });
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                            >
+                              <FileUp className="h-3 w-3" aria-hidden="true" />
+                              Import Output
+                            </button>
+                          ) : !canVerify && tool.category !== "ai_security" ? (
+                            <span className="font-mono text-[10px] text-slate-400">Managed externally</span>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -748,7 +844,7 @@ export function ToolManagerView({
             <div className="flex items-center gap-2">
               <Upload className="h-4 w-4 text-blue-500" aria-hidden="true" />
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Operator Tool Report Importer (12 Defensive Formats)
+                Operator Tool Report Importer (16 Defensive Formats)
               </h2>
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">

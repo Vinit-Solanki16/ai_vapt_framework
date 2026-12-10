@@ -52,6 +52,14 @@ const DYNAMIC_STATUS_LABELS: Record<AssessmentRun["dynamicVerificationStatus"], 
     label: "Dynamic Runtime Unavailable",
     style: "text-red-600 dark:text-red-400",
   },
+  failed_dynamic: {
+    label: "Dynamic Verification Failed (Target Unreachable)",
+    style: "text-red-600 dark:text-red-400",
+  },
+  partial_dynamic: {
+    label: "Partial Dynamic Evaluation (Incomplete)",
+    style: "text-amber-600 dark:text-amber-400",
+  },
   not_applicable: {
     label: "Static / Multi-Domain Scope",
     style: "text-slate-500 dark:text-slate-400",
@@ -286,7 +294,7 @@ export function LiveOperationsView({
               Clean Workspace — No Assessment Runs Recorded Yet
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-xl mx-auto">
-              AI-VAPT 2.0 never prepopulates fabricated findings or artificial execution progress. Launch an authorized static review, controlled lab fixture, report import, or local Strix dynamic Web VAPT run to observe genuine live telemetry here.
+              AI-VAPT 3.0 never prepopulates fabricated findings or artificial execution progress. Launch an authorized static review, controlled lab fixture, report import, or local Strix dynamic Web VAPT run to observe genuine live telemetry here.
             </p>
           </div>
           <button

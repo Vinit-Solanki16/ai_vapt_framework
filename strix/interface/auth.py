@@ -174,11 +174,7 @@ async def get_current_user_or_none(
     if token:
         token = token.strip()
         if internal_bridge_token and secrets.compare_digest(token, internal_bridge_token):
-            return {
-                "user_id": "local_console_bridge",
-                "role": "admin",
-                "auth_method": "internal_bridge",
-            }
+            return {"user_id": "local_console_bridge", "role": "admin", "auth_method": "internal_bridge"}
         if admin_key and secrets.compare_digest(token, admin_key):
             return {"user_id": "admin", "role": "admin", "auth_method": "bearer"}
         if operator_key and secrets.compare_digest(token, operator_key):

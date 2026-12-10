@@ -539,7 +539,7 @@ export function AssessmentStudioView({
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] p-6 space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
               <ShieldCheck className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-              AI-VAPT 2.0 Local-First Safeguards
+              AI-VAPT 3.0 Local-First Safeguards
             </div>
             <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-400 list-disc pl-4">
               <li>Fail-closed engagement authorization, domain allowlists, and exclusion rules execute before any worker starts.</li>
