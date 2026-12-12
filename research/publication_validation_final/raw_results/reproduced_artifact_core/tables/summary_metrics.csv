@@ -1,0 +1,7 @@
+metric,value,interpretation
+independent_cases,48,synthetic provisional cases
+gap1_grid_rows,1323,exhaustive finite grid
+gap1_formula_mismatches,0,observed versus reference
+gap2_bound_violations,0,conditional bound fixture
+evidence_exact_classifications,3,fixture pipeline only
+ranking_exact_order_agreement,False,independent fixture ordering

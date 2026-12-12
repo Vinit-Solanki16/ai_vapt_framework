@@ -1,0 +1,5 @@
+config_id,gap1_enabled,gap2_enabled,attempts,successful_candidates,pivot_decisions,attempt_bound,bound_holds,adapter_only
+A,False,False,3,1,0,3,True,True
+B,True,False,3,1,0,3,True,True
+C,False,True,5,2,1,6,True,True
+D,True,True,5,2,1,6,True,True

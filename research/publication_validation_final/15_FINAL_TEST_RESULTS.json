@@ -1,0 +1,62 @@
+{
+  "artifact": "AI-VAPT V1 final independent verification",
+  "current_full_regression": {
+    "duration_seconds": 329.72,
+    "exit_code": 0,
+    "passed": 3014,
+    "skipped": 4,
+    "warnings": 108,
+    "xfailed": 3
+  },
+  "frozen_reproduction_commit": "2c7523960aa8fc6c42428f181928e42b89104011",
+  "held_out_audit": {
+    "agreement": 20,
+    "disagreement": 0,
+    "labels_provisional": true,
+    "n": 20,
+    "observed": 20
+  },
+  "historical_reconciliation": {
+    "recorded_175121e": {
+      "duration_seconds": 364.93,
+      "passed": 3017,
+      "skipped": 1,
+      "warnings": 108,
+      "xfailed": 3
+    },
+    "release_6c677a8": {
+      "duration_seconds": 406.31,
+      "passed": 3014,
+      "skipped": 4,
+      "xfailed": 3
+    }
+  },
+  "independent_dataset_audit": {
+    "agreement": 45,
+    "disagreement": 3,
+    "disagreement_ids": [
+      "E-05",
+      "E-08",
+      "S-07"
+    ],
+    "n": 48,
+    "observed": 48
+  },
+  "provider_integration": {
+    "reason": "No independently verified legitimate free quota and no paid inference authorized.",
+    "requests": 0,
+    "status": "not_run"
+  },
+  "research_gates": {
+    "duration_seconds": 7.43,
+    "failed": 0,
+    "passed": 22
+  },
+  "source_commit": "e645aa7b6883098b15646539c2c43a77fa4173ed",
+  "static_quality": {
+    "mypy_strix": "pass",
+    "pyright": "baseline_failure_2359_diagnostics",
+    "ruff_format": "pass",
+    "ruff_lint": "pass"
+  }
+}

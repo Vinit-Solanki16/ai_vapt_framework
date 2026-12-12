@@ -1,0 +1,39 @@
+{
+  "agreement_count": 45,
+  "by_family": {
+    "evidence": {
+      "agreement": 10,
+      "disagreements": [
+        "E-05",
+        "E-08"
+      ],
+      "n": 12,
+      "observed": 12
+    },
+    "report_scope": {
+      "agreement": 12,
+      "disagreements": [],
+      "n": 12,
+      "observed": 12
+    },
+    "scoring": {
+      "agreement": 12,
+      "disagreements": [],
+      "n": 12,
+      "observed": 12
+    },
+    "state": {
+      "agreement": 11,
+      "disagreements": [
+        "S-07"
+      ],
+      "n": 12,
+      "observed": 12
+    }
+  },
+  "case_count": 48,
+  "dataset_is_unchanged_reference": true,
+  "disagreement_count": 3,
+  "labels_provisional": true,
+  "observed_count": 48
+}

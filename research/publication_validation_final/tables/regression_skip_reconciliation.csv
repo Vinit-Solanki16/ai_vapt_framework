@@ -1,0 +1,6 @@
+run,commit,passed,skipped,xfailed,warnings,duration_seconds,status,interpretation
+historical_clean_full_regression,175121ea71be4200fd410e8453adfc0c3ac725d9,3017,1,3,108,364.93,completed,Historical recorded result; target availability was not preserved as a per-test log.
+release_v1_7_1_baseline_full_suite,6c677a8368ac518360980c91f5d0da7a3eb556e6,3014,4,3,not_recorded,406.31,completed,Release baseline recorded in the historical evidence artifact.
+current_full_regression,e645aa7b6883098b15646539c2c43a77fa4173ed,3014,4,3,108,329.72,completed,Reconfirmed on the current branch; same aggregate counts as the release baseline.
+current_targeted_skip_probe,e645aa7b6883098b15646539c2c43a77fa4173ed,75,4,0,1,not_recorded,completed,"Four skips were identified: live cloud endpoint not configured; authorized local target offline for SPA spider, active fuzzer, and GAP-1 triage."
+isolated_research_gate_reproduction,2c7523960aa8fc6c42428f181928e42b89104011,22,0,0,0,7.43,completed,Research gate source reproduced in a detached frozen worktree.

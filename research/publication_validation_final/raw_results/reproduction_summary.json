@@ -1,0 +1,15 @@
+{
+  "comparison_changed": 7,
+  "comparison_exact": 45,
+  "nondeterministic_fields": [
+    "generated_utc",
+    "captured_utc",
+    "source metadata",
+    "test duration/stdout",
+    "deterministic_timing.peak_rss_kib"
+  ],
+  "python": "3.12.14",
+  "source_commit": "2c7523960aa8fc6c42428f181928e42b89104011",
+  "uv_lock_sha256": "0975735ff41af4b3ba9f543f24177983e53be9ebe6f7dbdaafdd4f77094b88a2",
+  "worktree": "/tmp/ai_vapt_v1_reproduction"
+}

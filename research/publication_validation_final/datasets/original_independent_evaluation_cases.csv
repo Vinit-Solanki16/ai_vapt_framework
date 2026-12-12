@@ -1,0 +1,49 @@
+case_id,family,scenario,expected_label,label_basis,review_status,observed_label,prediction_status
+E-01,evidence,authentic evidence envelope unchanged,intact,recorded bytes are unchanged,provisional,,fixture_recorded_elsewhere
+E-02,evidence,response artifact modified after capture,modified,digest mismatch is decisive,provisional,,fixture_recorded_elsewhere
+E-03,evidence,evidence path absent,missing,no artifact exists,provisional,,fixture_recorded_elsewhere
+E-04,evidence,legacy id-title digest without capture,legacy_synthetic,historical synthetic hash rule,provisional,,fixture_recorded_elsewhere
+E-05,evidence,request-only capture,intact,request bytes are sufficient evidence content,provisional,,fixture_recorded_elsewhere
+E-06,evidence,response-only capture,intact,response bytes are sufficient evidence content,provisional,,fixture_recorded_elsewhere
+E-07,evidence,duplicate finding identifier in report,deduplicated,one finding id is one record,provisional,,fixture_recorded_elsewhere
+E-08,evidence,modified metadata does not change envelope bytes,modified,"artifact bytes, not sidecar, are checked",provisional,,fixture_recorded_elsewhere
+E-09,evidence,empty evidence input,missing,empty content fails closed,provisional,,fixture_recorded_elsewhere
+E-10,evidence,sanitized traversal-like finding id,intact,stored path remains under evidence directory,provisional,,fixture_recorded_elsewhere
+E-11,evidence,wrong recorded digest,modified,recorded digest differs from file,provisional,,fixture_recorded_elsewhere
+E-12,evidence,two independent evidence files,intact,each file verifies separately,provisional,,fixture_recorded_elsewhere
+S-01,state,"four candidates, k=1, all fail",bound_holds,sum attempts equals k times candidate count,provisional,,fixture_recorded_elsewhere
+S-02,state,"four candidates, k=2, all fail",bound_holds,sum attempts equals k times candidate count,provisional,,fixture_recorded_elsewhere
+S-03,state,"four candidates, k=3, all fail",bound_holds,sum attempts equals k times candidate count,provisional,,fixture_recorded_elsewhere
+S-04,state,negative result below threshold,retry,attempt remains below threshold,provisional,,fixture_recorded_elsewhere
+S-05,state,negative result at threshold with alternative,redirect_decided,alternative is selected but not executed,provisional,,fixture_recorded_elsewhere
+S-06,state,verified alternative with invocation id,pivot_verified,execution-backed event,provisional,,fixture_recorded_elsewhere
+S-07,state,out-of-scope target,blocked,authorized-target predicate rejects host,provisional,,fixture_recorded_elsewhere
+S-08,state,self-referential unlinked pivot,not_counted,source and alternative are identical,provisional,,fixture_recorded_elsewhere
+S-09,state,preparatory probe,not_attempt,preparatory evidence does not consume attempt budget,provisional,,fixture_recorded_elsewhere
+S-10,state,invalid probe status,rejected,state machine accepts enumerated outcomes only,provisional,,fixture_recorded_elsewhere
+S-11,state,duplicate alternative execution,count_once,set semantics avoid duplicate pivot count,provisional,,fixture_recorded_elsewhere
+S-12,state,candidate lifecycle reload,state_persists,saved state reloads with status and attempts,provisional,,fixture_recorded_elsewhere
+M-01,scoring,"high quality, b=.80, e=1",0.8,direct formula evaluation,provisional,0.8,evaluated
+M-02,scoring,"medium quality, b=.80, e=1",0.64,direct formula evaluation,provisional,0.64,evaluated
+M-03,scoring,"low quality, b=.80, e=1",0.52,direct formula evaluation,provisional,0.52,evaluated
+M-04,scoring,explicit b=0,0.05,valid lower clamp after zero is preserved,provisional,0.05,evaluated
+M-05,scoring,explicit e=0,0.05,valid lower clamp after zero exposure,provisional,0.05,evaluated
+M-06,scoring,saturation above one,1.0,upper clamp,provisional,1.0,evaluated
+M-07,scoring,negative product,0.05,lower clamp,provisional,0.05,evaluated
+M-08,scoring,missing probability with cvss,0.7,documented default derivation,provisional,0.7,evaluated
+M-09,scoring,missing exposure,0.8,default exposure one,provisional,0.8,evaluated
+M-10,scoring,NaN probability,rejected,non-finite input fails closed,provisional,rejected,evaluated
+M-11,scoring,infinite exposure,rejected,non-finite input fails closed,provisional,rejected,evaluated
+M-12,scoring,heuristic provenance,heuristic,no provider call in assessor,provisional,0.56,evaluated
+R-01,report_scope,empty scan matrix,incomplete,zero objectives cannot imply complete coverage,provisional,,fixture_recorded_elsewhere
+R-02,report_scope,not-tested candidate,incomplete,untested remains unclassified,provisional,,fixture_recorded_elsewhere
+R-03,report_scope,zero-check category marked passed,inconsistent,false pass is contradictory,provisional,,fixture_recorded_elsewhere
+R-04,report_scope,partial category marked passed,inconsistent,partial execution cannot be full pass,provisional,,fixture_recorded_elsewhere
+R-05,report_scope,empty findings with verified vulnerability counter,inconsistent,aggregate must match findings,provisional,,fixture_recorded_elsewhere
+R-06,report_scope,duplicate finding ids,deduplicated,reconciliation keeps one id,provisional,,fixture_recorded_elsewhere
+R-07,report_scope,authorized localhost URL,in_scope,host matches authorization,provisional,,fixture_recorded_elsewhere
+R-08,report_scope,unrelated external URL,out_of_scope,host differs from authorization,provisional,,fixture_recorded_elsewhere
+R-09,report_scope,credential-like text in report,redacted,JWT signature is replaced,provisional,,fixture_recorded_elsewhere
+R-10,report_scope,provider interruption,incomplete,failure is not clean result,provisional,,fixture_recorded_elsewhere
+R-11,report_scope,timeout,interrupted,deadline ends process group,provisional,,fixture_recorded_elsewhere
+R-12,report_scope,modified evidence finding,unconfirmed,integrity failure blocks confirmation,provisional,,fixture_recorded_elsewhere

@@ -1,0 +1,83 @@
+{
+  "agreement_count": 20,
+  "by_family": {
+    "evidence": {
+      "accuracy": 1.0,
+      "agreement": 5,
+      "n": 5
+    },
+    "report_scope": {
+      "accuracy": 1.0,
+      "agreement": 5,
+      "n": 5
+    },
+    "scoring": {
+      "accuracy": 1.0,
+      "agreement": 5,
+      "n": 5
+    },
+    "state": {
+      "accuracy": 1.0,
+      "agreement": 5,
+      "n": 5
+    }
+  },
+  "case_count": 20,
+  "confusion_matrix": {
+    "0.05": {
+      "0.05": 2
+    },
+    "0.7": {
+      "0.7": 1
+    },
+    "bound_holds": {
+      "bound_holds": 1
+    },
+    "heuristic": {
+      "heuristic": 1
+    },
+    "incomplete": {
+      "incomplete": 2
+    },
+    "inconsistent": {
+      "inconsistent": 1
+    },
+    "intact": {
+      "intact": 2
+    },
+    "legacy_synthetic": {
+      "legacy_synthetic": 1
+    },
+    "missing": {
+      "missing": 1
+    },
+    "modified": {
+      "modified": 1
+    },
+    "not_counted": {
+      "not_counted": 1
+    },
+    "out_of_scope": {
+      "out_of_scope": 1
+    },
+    "pivot_verified": {
+      "pivot_verified": 1
+    },
+    "redacted": {
+      "redacted": 1
+    },
+    "redirect_decided": {
+      "redirect_decided": 1
+    },
+    "rejected": {
+      "rejected": 1
+    },
+    "retry": {
+      "retry": 1
+    }
+  },
+  "disagreement_count": 0,
+  "labels_frozen_before_evaluation": true,
+  "labels_provisional": true,
+  "observed_count": 20
+}

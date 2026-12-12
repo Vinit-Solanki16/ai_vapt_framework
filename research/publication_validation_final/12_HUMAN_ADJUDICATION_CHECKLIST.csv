@@ -1,0 +1,10 @@
+item_id,category,review_item,evidence,status,reviewer,decision
+H1,dataset,Adjudicate E-05 request-only evidence contract mismatch.,tables/case_audit.csv,pending,,
+H2,dataset,Adjudicate E-08 metadata-sidecar versus evidence-envelope semantics.,tables/case_audit.csv,pending,,
+H3,state,Decide whether S-07 should be labeled blocked or out_of_scope and update the data contract if needed.,tables/case_audit.csv,pending,,
+H4,labels,Approve or revise all 20 held-out provisional labels before publication.,datasets/held_out_validation_cases.jsonl,pending,,
+H5,claims,Confirm the paper does not call adapter results live efficacy or statistical significance.,13_FINAL_CLAIM_TO_EVIDENCE_MATRIX.csv,pending,,
+H6,providers,"If live efficacy is required, approve an authorized free-quota/provider plan and matched benchmark.",08_PROVIDER_INTEGRATION_EVIDENCE.md,pending,,
+H7,static_analysis,Decide whether the Pyright 2359-diagnostic baseline is remediated or disclosed.,01_REGRESSION_AND_PROVENANCE_RECONCILIATION.md,pending,,
+H8,literature,Have an independent researcher review novelty positioning and the complete AutoSecAgent author list.,tables/literature_verification.csv; 09_RESEARCH_NOVELTY_VERIFICATION.md,pending,,
+H9,release,"Verify the final ZIP contents and confirm no credentials, private config, caches, or pre-existing ZIPs were included.",16_FINAL_REPRODUCIBILITY_MANIFEST.json; archive_integrity.json,pending,,

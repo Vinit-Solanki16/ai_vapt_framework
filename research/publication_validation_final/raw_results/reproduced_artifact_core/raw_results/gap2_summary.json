@@ -1,0 +1,11 @@
+{
+  "bound_violations": 0,
+  "pivot_fixture": {
+    "attempts_alternative": 1,
+    "attempts_failed": 0,
+    "decision_only_count": 0,
+    "executed_count": 1
+  },
+  "rows": 12,
+  "wall_clock_bound_not_claimed": true
+}

@@ -1,0 +1,8 @@
+experiment_id,name,n,primary_metric,value,secondary_metric,secondary_value,status,evidence
+E1,GAP-1 exhaustive deterministic reproduction,1323,MAE,0.0,exact_match_count,1323,pass,raw_results/reproduction_metrics.json
+E2,GAP-2 deterministic state reproduction,12,bound_violations,0,mean_attempts,6.5,pass,raw_results/reproduction_metrics.json
+E3,Independent audit of frozen original dataset,48,agreement,45/48,disagreements,E-05; E-08; S-07,review_required,tables/case_audit.csv
+E4,Held-out benign synthetic process audit,20,agreement,20/20,per_family_accuracy,"1.0, each family",pass_with_provisional_labels,tables/held_out_results.csv
+E5,Research gate reproduction,22,passed,22,failed,0,pass,sanitized_logs/reproduction_commands.log
+E6,Current full regression,3014,passed,3014,skip/xfailed,4/3,pass_with_environment_skips,01_REGRESSION_AND_PROVENANCE_RECONCILIATION.md
+E7,Provider integration,0,provider_requests,0,status,blocked/not run,not_run,08_PROVIDER_INTEGRATION_EVIDENCE.md

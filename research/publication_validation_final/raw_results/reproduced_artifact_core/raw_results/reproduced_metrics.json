@@ -1,0 +1,18 @@
+{
+  "gap1": {
+    "n": 1323,
+    "mean_absolute_error": 0.0,
+    "median_absolute_error": 0.0,
+    "population_std_absolute_error": 0.0,
+    "max_absolute_error": 0.0,
+    "exact_match_count": 1323
+  },
+  "gap2": {
+    "n": 12,
+    "mean_attempts": 6.5,
+    "median_attempts": 5.0,
+    "population_std_attempts": 4.924428900898052,
+    "bound_violations": 0
+  },
+  "interpretation": "Exhaustive deterministic enumeration; no inferential significance claim."
+}
