@@ -1,0 +1,49 @@
+case_id,expected_label_original,historical_observed_label,corrected_observed_label,historical_agreement,corrected_exact_agreement,corrected_semantic_agreement,detail,note,review_status
+E-01,intact,intact,intact,True,True,True,integrity result,No targeted contract correction; evaluated through the production interface.,provisional
+E-02,modified,modified,modified,True,True,True,Cryptographic hash mismatch. Evidence artifact has been modified or corrupted.,No targeted contract correction; evaluated through the production interface.,provisional
+E-03,missing,missing,missing,True,True,True,missing evidence hash and file,No targeted contract correction; evaluated through the production interface.,provisional
+E-04,legacy_synthetic,legacy_synthetic,legacy_synthetic,True,True,True,legacy synthetic digest classification,No targeted contract correction; evaluated through the production interface.,provisional
+E-05,intact,modified,intact,False,True,True,integrity result,Corrected request fallback: primary request content is hashed and verified consistently.,provisional
+E-06,intact,intact,intact,True,True,True,integrity result,No targeted contract correction; evaluated through the production interface.,provisional
+E-07,deduplicated,deduplicated,deduplicated,True,True,True,reconciliation deduplicates finding IDs,No targeted contract correction; evaluated through the production interface.,provisional
+E-08,modified,intact,metadata_modified,False,False,True,Evidence artifact is intact but its metadata sidecar differs from the canonical envelope.,"Corrected boundary: evidence envelope remains intact, while modified sidecar is reported as metadata_modified; coarse modified semantics remain true.",provisional
+E-09,missing,missing,missing,True,True,True,No evidence hash recorded for finding.,No targeted contract correction; evaluated through the production interface.,provisional
+E-10,intact,intact,intact,True,True,True,integrity result,No targeted contract correction; evaluated through the production interface.,provisional
+E-11,modified,modified,modified,True,True,True,Primary evidence content hash mismatch.,No targeted contract correction; evaluated through the production interface.,provisional
+E-12,intact,intact,intact,True,True,True,two independent captured files verified separately,No targeted contract correction; evaluated through the production interface.,provisional
+S-01,bound_holds,bound_holds,bound_holds,True,True,True,4 <= 1*4,No targeted contract correction; evaluated through the production interface.,provisional
+S-02,bound_holds,bound_holds,bound_holds,True,True,True,8 <= 2*4,No targeted contract correction; evaluated through the production interface.,provisional
+S-03,bound_holds,bound_holds,bound_holds,True,True,True,12 <= 3*4,No targeted contract correction; evaluated through the production interface.,provisional
+S-04,retry,retry,retry,True,True,True,first failure remains below k=2,No targeted contract correction; evaluated through the production interface.,provisional
+S-05,redirect_decided,redirect_decided,redirect_decided,True,True,True,redirect decision is not execution,No targeted contract correction; evaluated through the production interface.,provisional
+S-06,pivot_verified,pivot_verified,pivot_verified,True,True,True,distinct alternative and invocation ID,No targeted contract correction; evaluated through the production interface.,provisional
+S-07,blocked,out_of_scope,blocked,False,True,True,lifecycle state after production initialization,"Corrected layer: is_candidate_in_scope returns out_of_scope, while DecisionEngine lifecycle state is BLOCKED.",provisional
+S-08,not_counted,not_counted,not_counted,True,True,True,self-referential unlinked claim,No targeted contract correction; evaluated through the production interface.,provisional
+S-09,not_attempt,not_attempt,not_attempt,True,True,True,preparatory evidence is separate,No targeted contract correction; evaluated through the production interface.,provisional
+S-10,rejected,rejected,rejected,True,True,True,enumerated probe outcomes only,No targeted contract correction; evaluated through the production interface.,provisional
+S-11,count_once,count_once,count_once,True,True,True,duplicate alternative observation,No targeted contract correction; evaluated through the production interface.,provisional
+S-12,state_persists,state_persists,state_persists,True,True,True,saved and reloaded state,No targeted contract correction; evaluated through the production interface.,provisional
+M-01,0.8,0.8,0.8,True,True,True,production formula evaluation,No targeted contract correction; evaluated through the production interface.,provisional
+M-02,0.64,0.64,0.64,True,True,True,production formula evaluation,No targeted contract correction; evaluated through the production interface.,provisional
+M-03,0.52,0.52,0.52,True,True,True,production formula evaluation,No targeted contract correction; evaluated through the production interface.,provisional
+M-04,0.05,0.05,0.05,True,True,True,production formula evaluation,No targeted contract correction; evaluated through the production interface.,provisional
+M-05,0.05,0.05,0.05,True,True,True,production formula evaluation,No targeted contract correction; evaluated through the production interface.,provisional
+M-06,1.0,1.0,1.0,True,True,True,production formula evaluation,No targeted contract correction; evaluated through the production interface.,provisional
+M-07,0.05,0.05,0.05,True,True,True,production formula evaluation,No targeted contract correction; evaluated through the production interface.,provisional
+M-08,0.7,0.7,0.7,True,True,True,production formula evaluation,No targeted contract correction; evaluated through the production interface.,provisional
+M-09,0.8,0.8,0.8,True,True,True,production formula evaluation,No targeted contract correction; evaluated through the production interface.,provisional
+M-10,rejected,rejected,rejected,True,True,True,"ValueError: cvss, probability, and exposure must be finite numbers",No targeted contract correction; evaluated through the production interface.,provisional
+M-11,rejected,rejected,rejected,True,True,True,"ValueError: cvss, probability, and exposure must be finite numbers",No targeted contract correction; evaluated through the production interface.,provisional
+M-12,heuristic,heuristic,heuristic,True,True,True,no provider invocation in assessor,No targeted contract correction; evaluated through the production interface.,provisional
+R-01,incomplete,incomplete,incomplete,True,True,True,zero objectives cannot establish completeness,No targeted contract correction; evaluated through the production interface.,provisional
+R-02,incomplete,incomplete,incomplete,True,True,True,untested candidate remains incomplete,No targeted contract correction; evaluated through the production interface.,provisional
+R-03,inconsistent,inconsistent,inconsistent,True,True,True,false pass reconciliation,No targeted contract correction; evaluated through the production interface.,provisional
+R-04,inconsistent,inconsistent,inconsistent,True,True,True,partial execution cannot be full pass,No targeted contract correction; evaluated through the production interface.,provisional
+R-05,inconsistent,inconsistent,inconsistent,True,True,True,unbacked verified count,No targeted contract correction; evaluated through the production interface.,provisional
+R-06,deduplicated,deduplicated,deduplicated,True,True,True,duplicate report IDs,No targeted contract correction; evaluated through the production interface.,provisional
+R-07,in_scope,in_scope,in_scope,True,True,True,authorized target predicate,No targeted contract correction; evaluated through the production interface.,provisional
+R-08,out_of_scope,out_of_scope,out_of_scope,True,True,True,authorized target predicate,No targeted contract correction; evaluated through the production interface.,provisional
+R-09,redacted,redacted,redacted,True,True,True,JWT signature redaction,No targeted contract correction; evaluated through the production interface.,provisional
+R-10,incomplete,incomplete,incomplete,True,True,True,provider interruption is not a clean result,No targeted contract correction; evaluated through the production interface.,provisional
+R-11,interrupted,interrupted,interrupted,True,True,True,process-group deadline,No targeted contract correction; evaluated through the production interface.,provisional
+R-12,unconfirmed,unconfirmed,unconfirmed,True,True,True,integrity failure blocks confirmation,No targeted contract correction; evaluated through the production interface.,provisional

@@ -1,0 +1,8 @@
+claim_id,claim,evidence,status,limitation
+CL1,Request-only evidence verifies under the recording contract.,01_EVIDENCE_CONTRACT_RESOLUTION.md; tables/corrected_original_audit.csv; tests/test_publication_closure.py,SUPPORTED_WITH_PROVISIONAL_LABELS,Synthetic request-only fixture; human adjudication remains pending.
+CL2,Evidence-envelope tampering and metadata-sidecar tampering are distinct observable states.,01_EVIDENCE_CONTRACT_RESOLUTION.md; raw_results/discrepancy_before_after.json,SUPPORTED_DETERMINISTICALLY,"The sidecar is semantic consistency metadata, not a cryptographic evidence payload."
+CL3,GAP-2 rejects excessive and terminal events without exceeding the attempt bound.,04_UPDATED_MATHEMATICAL_AND_STATE_VALIDATION.md; tests/test_publication_closure.py,SUPPORTED_FOR_TESTED_STATE_MODEL,"Does not bound tool-internal retries, provider calls, or wall-clock time."
+CL4,The distinct closure fixture reproduces its frozen labels.,datasets/distinct_held_out_validation_cases.jsonl; tables/distinct_held_out_results.csv,SUPPORTED_FOR_THIS_FIXTURE,"24 synthetic selected rows, all labels provisional; not live detection accuracy."
+CL5,S-07 has different predicate and lifecycle semantics.,01_EVIDENCE_CONTRACT_RESOLUTION.md; tables/corrected_original_audit.csv,SUPPORTED_DETERMINISTICALLY,Human reviewer should approve the vocabulary used in publication tables.
+CL6,AI-VAPT improves live vulnerability detection or provider efficiency.,08_PROVIDER_INTEGRATION_BLOCKER.md,NOT_SUPPORTED,Zero provider requests and no live target trial.
+CL7,The closure results establish statistical significance or generalization.,05_STATISTICAL_AND_COMPARATIVE_ANALYSIS.md,NOT_SUPPORTED,"Fixture rows are deterministic, synthetic, selected, and provisional."

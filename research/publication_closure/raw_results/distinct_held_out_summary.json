@@ -1,0 +1,97 @@
+{
+  "agreement_count": 24,
+  "by_family": {
+    "evidence": {
+      "accuracy": 1.0,
+      "agreement": 6,
+      "n": 6
+    },
+    "report_scope": {
+      "accuracy": 1.0,
+      "agreement": 4,
+      "n": 4
+    },
+    "scoring": {
+      "accuracy": 1.0,
+      "agreement": 6,
+      "n": 6
+    },
+    "state": {
+      "accuracy": 1.0,
+      "agreement": 8,
+      "n": 8
+    }
+  },
+  "case_count": 24,
+  "confusion_matrix": {
+    "0.05": {
+      "0.05": 1
+    },
+    "0.1": {
+      "0.1": 1
+    },
+    "0.16": {
+      "0.16": 1
+    },
+    "0.26": {
+      "0.26": 1
+    },
+    "0.5333": {
+      "0.5333": 1
+    },
+    "0.65": {
+      "0.65": 1
+    },
+    "BLOCKED": {
+      "BLOCKED": 1
+    },
+    "attempt_rejected": {
+      "attempt_rejected": 3
+    },
+    "consistent": {
+      "consistent": 1
+    },
+    "default_threshold": {
+      "default_threshold": 1
+    },
+    "in_scope": {
+      "in_scope": 1
+    },
+    "incomplete": {
+      "incomplete": 1
+    },
+    "intact": {
+      "intact": 2
+    },
+    "metadata_missing": {
+      "metadata_missing": 1
+    },
+    "metadata_modified": {
+      "metadata_modified": 1
+    },
+    "missing": {
+      "missing": 1
+    },
+    "modified": {
+      "modified": 1
+    },
+    "prep_separate": {
+      "prep_separate": 1
+    },
+    "redacted_2": {
+      "redacted_2": 1
+    },
+    "threshold_persists": {
+      "threshold_persists": 1
+    },
+    "two_pivots": {
+      "two_pivots": 1
+    }
+  },
+  "dataset_sha256": "23f0612ca35fa38f009c4978f4f7fab1ab86ce596c3927c625dbcaed14488002",
+  "disagreement_count": 0,
+  "elapsed_seconds": 0.0338,
+  "labels_frozen_before_evaluation": true,
+  "observed_count": 24,
+  "provisional": true
+}

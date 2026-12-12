@@ -1,0 +1,9 @@
+item_id,category,review_item,evidence,status,reviewer,decision
+H1,E-05,Approve request-only primary-content precedence and corrected intact result.,01_EVIDENCE_CONTRACT_RESOLUTION.md,pending,,
+H2,E-08,Approve metadata_modified as distinct from evidence-artifact modified.,01_EVIDENCE_CONTRACT_RESOLUTION.md,pending,,
+H3,S-07,Approve out_of_scope predicate and BLOCKED lifecycle vocabulary.,tables/corrected_original_audit.csv,pending,,
+H4,labels,Adjudicate all 24 distinct closure labels.,datasets/distinct_held_out_validation_cases.jsonl,pending,,
+H5,claims,"Confirm no live efficacy, superiority, significance, or generalization claim is made.",08_CLAIM_TO_EVIDENCE_MATRIX.csv,pending,,
+H6,provider,"If provider evidence is required, separately authorize a quota-verified, zero-cost, bounded trial.",08_PROVIDER_INTEGRATION_BLOCKER.md,pending,,
+H7,regression,Review the post-change clean full regression result and all environment skips.,raw_results/final_full_regression.log,pending,,
+H8,release,Verify closure ZIP member hashes and excluded-secret policy.,11_SHA256_MANIFEST.json; raw_results/archive_integrity.json,pending,,

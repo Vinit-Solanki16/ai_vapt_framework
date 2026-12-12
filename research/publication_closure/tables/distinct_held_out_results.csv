@@ -1,0 +1,25 @@
+case_id,family,expected_label,observed_label,agreement,detail,review_status,label_frozen_before_evaluation
+CE-01,evidence,intact,intact,True,response precedence,provisional,True
+CE-02,evidence,metadata_missing,metadata_missing,True,sidecar removed,provisional,True
+CE-03,evidence,modified,modified,True,envelope hash,provisional,True
+CE-04,evidence,metadata_modified,metadata_modified,True,sidecar schema,provisional,True
+CE-05,evidence,missing,missing,True,empty recorder fail closed,provisional,True
+CE-06,evidence,intact,intact,True,raw snippet precedence,provisional,True
+CS-01,state,attempt_rejected,attempt_rejected,True,terminal success duplicate,provisional,True
+CS-02,state,attempt_rejected,attempt_rejected,True,post-threshold event,provisional,True
+CS-03,state,threshold_persists,threshold_persists,True,serialized threshold and attempt,provisional,True
+CS-04,state,attempt_rejected,attempt_rejected,True,blocked terminal state,provisional,True
+CS-05,state,two_pivots,two_pivots,True,two distinct executed alternatives,provisional,True
+CS-06,state,default_threshold,default_threshold,True,invalid persisted threshold,provisional,True
+CS-07,state,in_scope,in_scope,True,host-based authorization predicate,provisional,True
+CS-08,state,prep_separate,prep_separate,True,preparatory versus agent accounting,provisional,True
+CC-01,scoring,0.1,0.1,True,production composite score,provisional,True
+CC-02,scoring,0.16,0.16,True,production composite score,provisional,True
+CC-03,scoring,0.26,0.26,True,production composite score,provisional,True
+CC-04,scoring,0.05,0.05,True,production composite score,provisional,True
+CC-05,scoring,0.5333,0.5333,True,production composite score,provisional,True
+CC-06,scoring,0.65,0.65,True,production composite score,provisional,True
+CR-01,report_scope,incomplete,incomplete,True,inconclusive objective,provisional,True
+CR-02,report_scope,consistent,consistent,True,fully executed category,provisional,True
+CR-03,report_scope,redacted_2,redacted_2,True,two JWT signatures,provisional,True
+CR-04,report_scope,BLOCKED,BLOCKED,True,blocked run precedence,provisional,True

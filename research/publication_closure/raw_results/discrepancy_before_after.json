@@ -1,0 +1,56 @@
+{
+  "corrected_evaluation": {
+    "exact_agreement": 47,
+    "n": 48,
+    "semantic_agreement": 48
+  },
+  "historical_not_rewritten": true,
+  "historical_source": "research/publication_validation_final/tables/case_audit.csv",
+  "original_result_preserved": {
+    "agreement": 45,
+    "disagreement_ids": [
+      "E-05",
+      "E-08",
+      "S-07"
+    ],
+    "n": 48
+  },
+  "targeted_rows": [
+    {
+      "case_id": "E-05",
+      "corrected_exact_agreement": true,
+      "corrected_observed_label": "intact",
+      "corrected_semantic_agreement": true,
+      "detail": "integrity result",
+      "expected_label_original": "intact",
+      "historical_agreement": false,
+      "historical_observed_label": "modified",
+      "note": "Corrected request fallback: primary request content is hashed and verified consistently.",
+      "review_status": "provisional"
+    },
+    {
+      "case_id": "E-08",
+      "corrected_exact_agreement": false,
+      "corrected_observed_label": "metadata_modified",
+      "corrected_semantic_agreement": true,
+      "detail": "Evidence artifact is intact but its metadata sidecar differs from the canonical envelope.",
+      "expected_label_original": "modified",
+      "historical_agreement": false,
+      "historical_observed_label": "intact",
+      "note": "Corrected boundary: evidence envelope remains intact, while modified sidecar is reported as metadata_modified; coarse modified semantics remain true.",
+      "review_status": "provisional"
+    },
+    {
+      "case_id": "S-07",
+      "corrected_exact_agreement": true,
+      "corrected_observed_label": "blocked",
+      "corrected_semantic_agreement": true,
+      "detail": "lifecycle state after production initialization",
+      "expected_label_original": "blocked",
+      "historical_agreement": false,
+      "historical_observed_label": "out_of_scope",
+      "note": "Corrected layer: is_candidate_in_scope returns out_of_scope, while DecisionEngine lifecycle state is BLOCKED.",
+      "review_status": "provisional"
+    }
+  ]
+}

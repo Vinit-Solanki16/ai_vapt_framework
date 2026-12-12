@@ -1,0 +1,513 @@
+diff --git a/research/tests/test_publication_closure.py b/research/tests/test_publication_closure.py
+new file mode 100644
+index 0000000..4099c9a
+--- /dev/null
++++ b/research/tests/test_publication_closure.py
+@@ -0,0 +1,114 @@
++# ruff: noqa: INP001
++"""Targeted V1 closure checks for corrected contracts and enforcement."""
++
++from __future__ import annotations
++
++import hashlib
++import sys
++from pathlib import Path
++
++import pytest
++
++from strix.core.decision_engine.engine import DecisionEngine
++from strix.core.decision_engine.schemas import ActionCandidate, CandidateState, Outcome
++from strix.core.gap_run import GapRun
++from strix.report.evidence import record_authentic_evidence, verify_evidence_integrity
++
++
++def test_request_only_evidence_uses_the_same_hash_contract_for_verify(tmp_path: Path) -> None:
++    request = "GET /health HTTP/1.1\r\nHost: localhost\r\n"
++    recorded = record_authentic_evidence(tmp_path, "request-only", request_data=request)
++    result = verify_evidence_integrity(tmp_path, {"id": "request-only", **recorded})
++    assert result["status"] == "intact"
++    assert result["evidence_intact"] is True
++    assert recorded["evidence_hash"] == hashlib.sha256(request.encode()).hexdigest()
++
++
++def test_metadata_sidecar_is_a_separate_verified_integrity_boundary(tmp_path: Path) -> None:
++    recorded = record_authentic_evidence(
++        tmp_path,
++        "metadata-boundary",
++        response_data="HTTP/1.1 200 OK\n\nhealthy",
++        title="Health",
++    )
++    finding = {"id": "metadata-boundary", "title": "Health", **recorded}
++    assert verify_evidence_integrity(tmp_path, finding)["status"] == "intact"
++    meta_path = tmp_path / "evidence/metadata-boundary_meta.json"
++    meta_path.write_text(
++        meta_path.read_text(encoding="utf-8").replace('"title": "Health"', '"title": "Changed"'),
++        encoding="utf-8",
++    )
++    result = verify_evidence_integrity(tmp_path, finding)
++    assert result["status"] == "metadata_modified"
++    assert result["evidence_artifact_intact"] is True
++    assert result["evidence_intact"] is False
++
++
++def test_decision_engine_rejects_excess_outcomes_without_incrementing_attempts() -> None:
++    engine = DecisionEngine(pivot_threshold=2)
++    engine.initialize([ActionCandidate(id="candidate")])
++    engine.record_outcome("candidate", Outcome.FAIL_TIMEOUT)
++    engine.record_outcome("candidate", Outcome.FAIL_TIMEOUT)
++    rejected = engine.record_outcome("candidate", Outcome.FAIL_TIMEOUT)
++    assert engine.candidates["candidate"].attempts == 2
++    assert rejected.action.value == "COMPLETE"
++    assert rejected.attempt == 2
++    assert any(event.event == "GAP2_ATTEMPT_REJECTED" for event in engine.pivot_events)
++
++
++def test_gap_run_rejects_excess_probe_without_incrementing_attempts(tmp_path: Path) -> None:
++    run = GapRun("excess", tmp_path, threshold=2)
++    run.attach_candidate("candidate", "Candidate", "/health", "test", max_attempts=2)
++    run.record_probe_outcome("candidate", outcome="negative")
++    run.record_probe_outcome("candidate", outcome="negative")
++    rejected = run.record_probe_outcome("candidate", outcome="negative")
++    assert run.candidates["candidate"].attempts == 2
++    assert rejected["rejected"] is True
++    assert rejected["accepted"] is False
++    assert run.summary["invariant_holds"] is True
++
++
++def test_gap_run_persists_threshold_and_accounting_state(tmp_path: Path) -> None:
++    run = GapRun("persist-closure", tmp_path, threshold=3)
++    run.attach_candidate("a", "A", "/a", "test", max_attempts=3)
++    run.attach_candidate("b", "B", "/b", "test", max_attempts=3)
++    run.record_probe_outcome("a", outcome="blocked", detail="policy")
++    run.save()
++    loaded = GapRun.load("persist-closure", tmp_path)
++    assert loaded.threshold == 3
++    assert loaded.candidates["a"].status == "blocked"
++    summary = loaded.summary
++    assert summary["candidates_dispatched"] == (
++        summary["candidates_investigated"]
++        + summary["candidates_not_tested"]
++        + summary["candidates_blocked"]
++    )
++
++
++def test_scope_predicate_and_lifecycle_state_have_distinct_semantics() -> None:
++    engine = DecisionEngine(
++        pivot_threshold=1,
++        authorized_targets=["http://127.0.0.1:3000"],
++    )
++    candidate = ActionCandidate(id="out", target="https://example.invalid/api", endpoint="/api")
++    assert engine.is_candidate_in_scope(candidate) is False
++    engine.initialize([candidate])
++    assert engine.candidates["out"].state == CandidateState.BLOCKED
++
++
++def test_bounded_command_cancellation_is_recorded() -> None:
++    from research.harness.run_research import run_bounded_command
++
++    result = run_bounded_command(
++        [sys.executable, "-c", "import time; time.sleep(2)"], timeout_s=0.1
++    )
++    assert result["status"] == "TIMED_OUT"
++    assert result["returncode"] == -9
++
++
++@pytest.mark.parametrize("bad_outcome", ["invalid", ""])
++def test_gap_run_rejects_unenumerated_probe_outcomes(tmp_path: Path, bad_outcome: str) -> None:
++    run = GapRun("invalid-closure", tmp_path)
++    run.attach_candidate("candidate", "Candidate", "/health", "test")
++    with pytest.raises(ValueError):
++        run.record_probe_outcome("candidate", outcome=bad_outcome)
+diff --git a/strix/core/decision_engine/engine.py b/strix/core/decision_engine/engine.py
+index a1976ff..9ac57fe 100644
+--- a/strix/core/decision_engine/engine.py
++++ b/strix/core/decision_engine/engine.py
+@@ -174,6 +174,45 @@ class DecisionEngine:
+                 result="Candidate not found",
+             )
+
++        terminal_states = {
++            CandidateState.VALIDATED,
++            CandidateState.VERIFIED_VULNERABILITY,
++            CandidateState.RULED_OUT,
++            CandidateState.RULED_OUT_WITH_EVIDENCE,
++            CandidateState.ABANDONED,
++            CandidateState.BLOCKED,
++            CandidateState.FALSE_POSITIVE,
++        }
++        if cand.attempts >= self.pivot_threshold or cand.state in terminal_states:
++            reason_text = (
++                f"Attempt rejected for {candidate_id}: terminal state {cand.state.value}"
++                if cand.state in terminal_states
++                else f"Attempt limit k={self.pivot_threshold} already reached for {candidate_id}"
++            )
++            self._tracer.log("REJECTED", reason_text)
++            self.pivot_events.append(
++                PivotEvent(
++                    type="REJECTED",
++                    event="GAP2_ATTEMPT_REJECTED",
++                    candidate_id=candidate_id,
++                    attempt=cand.attempts,
++                    max_attempts=self.pivot_threshold,
++                    reason=reason_text,
++                    probe_outcome=probe_outcome or outcome.value,
++                    pivot_executed=False,
++                    result="Attempt not counted",
++                )
++            )
++            return PivotAction(
++                action=PivotActionType.COMPLETE,
++                candidate_id=candidate_id,
++                attempt=cand.attempts,
++                max_attempts=self.pivot_threshold,
++                reason=reason_text,
++                probe_outcome=probe_outcome or outcome.value,
++                result="Attempt rejected; candidate is terminal or exhausted",
++            )
++
+         cand.attempts += 1
+         cand.outcome = outcome
+         cand.detail = detail
+diff --git a/strix/core/gap_run.py b/strix/core/gap_run.py
+index 3e5bfcf..3be8b76 100644
+--- a/strix/core/gap_run.py
++++ b/strix/core/gap_run.py
+@@ -85,6 +85,7 @@ class GapRun:
+     def save(self) -> None:
+         payload: dict[str, Any] = {
+             "run_id": self.run_id,
++            "threshold": self.threshold,
+             "candidates": {cid: c.to_dict() for cid, c in self.candidates.items()},
+             "probe_outcomes": self.probe_outcomes,
+             "decision_trace": self.decision_trace,
+@@ -111,6 +112,10 @@ class GapRun:
+             logger.warning("GAP state unreadable for run %s: %s", run_id, exc)
+             return gap
+         if isinstance(data, dict):
++            try:
++                gap.threshold = max(1, int(data.get("threshold", gap.threshold)))
++            except (TypeError, ValueError):
++                logger.warning("GAP state threshold invalid for run %s; using default", run_id)
+             for cid, cd in (data.get("candidates") or {}).items():
+                 if isinstance(cd, dict):
+                     gap.candidates[cid] = GapCandidate.from_dict(cid, cd)
+@@ -342,6 +347,69 @@ class GapRun:
+             self.save()
+             return entry
+
++        terminal_statuses = {"validated", "abandoned", "blocked", "unresolved"}
++        if cand.attempts >= cand.max_attempts or cand.status in terminal_statuses:
++            if (
++                pivot_executed
++                and alternative_candidate
++                and str(candidate_id) != str(alternative_candidate)
++                and pivot_result
++            ):
++                if tool_invocation_id is _MISSING_TOOL_ID:
++                    tool_invocation_id = f"EXEC-PIVOT-{candidate_id}-{_now()}"
++                if not tool_invocation_id or not str(tool_invocation_id).strip():
++                    raise GapRunError("an executed pivot requires a non-empty tool invocation ID")
++                entry = {
++                    "candidate_id": candidate_id,
++                    "outcome": outcome,
++                    "detail": detail,
++                    "retry_reason": retry_reason,
++                    "alternative_candidate": alternative_candidate,
++                    "pivot_executed": True,
++                    "pivot_result": pivot_result,
++                    "tool_invocation_id": str(tool_invocation_id).strip(),
++                    "at": _now(),
++                    "accepted": True,
++                    "attempt_counted": False,
++                    "rejection_reason": "source candidate terminal; alternative execution recorded without a source retry",
++                }
++                self.probe_outcomes.append(entry)
++                self.decision_trace.append(entry)
++                if not prior_pivot_decision:
++                    self.link_pivot_execution(
++                        candidate_id, alternative_candidate, pivot_result, detail
++                    )
++                self.save()
++                return entry
++            rejection_reason = (
++                f"attempt limit {cand.max_attempts} already reached"
++                if cand.attempts >= cand.max_attempts
++                else f"candidate status {cand.status} is terminal"
++            )
++            entry = {
++                "candidate_id": candidate_id,
++                "outcome": outcome,
++                "detail": detail,
++                "retry_reason": retry_reason,
++                "alternative_candidate": "",
++                "pivot_executed": False,
++                "pivot_result": "",
++                "tool_invocation_id": None,
++                "at": _now(),
++                "accepted": False,
++                "rejected": True,
++                "rejection_reason": rejection_reason,
++            }
++            self.probe_outcomes.append(entry)
++            self._record(
++                "probe_rejected",
++                candidate_id=candidate_id,
++                outcome=outcome,
++                reason=rejection_reason,
++            )
++            self.save()
++            return entry
++
+         # Check if this probe executes an alternative chosen by a prior pivot decision.
+         if prior_pivot_decision and not preparatory:
+             if (
+diff --git a/strix/report/evidence.py b/strix/report/evidence.py
+index 18800c8..c2a68c8 100644
+--- a/strix/report/evidence.py
++++ b/strix/report/evidence.py
+@@ -46,6 +46,56 @@ def redact_jwt_tokens(text: str | None) -> str:
+     return _JWT_PATTERN.sub(r"\1[REDACTED_SIGNATURE]", str(text))
+
+
++def _content_bytes(value: str | bytes | None) -> bytes:
++    if value is None:
++        return b""
++    return value.encode("utf-8") if isinstance(value, str) else bytes(value)
++
++
++def _select_primary_content(
++    request_data: str | bytes | None,
++    response_data: str | bytes | None,
++    raw_snippet: str | None,
++) -> bytes:
++    """Select the payload whose digest is the evidence hash.
++
++    A response is preferred, then a raw snippet, then the request.  The
++    request fallback is intentional: request-only captures are valid benign
++    evidence and must verify under the same contract used during recording.
++    """
++    for value in (response_data, raw_snippet, request_data):
++        content = _content_bytes(value)
++        if content and content.strip():
++            return content
++    return b""
++
++
++def _envelope_primary_hash(envelope: dict[str, Any]) -> str:
++    response = _content_bytes(envelope.get("response"))
++    if response and response.strip():
++        return hashlib.sha256(response).hexdigest()
++    return hashlib.sha256(_content_bytes(envelope.get("request"))).hexdigest()
++
++
++def _expected_metadata(
++    envelope: dict[str, Any],
++    evidence_file: str,
++    evidence_size: int,
++    envelope_hash: str,
++) -> dict[str, Any]:
++    return {
++        "finding_id": envelope.get("finding_id", ""),
++        "title": envelope.get("title", ""),
++        "evidence_hash": envelope.get("evidence_hash"),
++        "evidence_envelope_hash": envelope_hash,
++        "evidence_size": evidence_size,
++        "evidence_type": envelope.get("evidence_type", "http_exchange"),
++        "evidence_file": evidence_file,
++        "captured_at": envelope.get("captured_at", ""),
++        "envelope": envelope,
++    }
++
++
+ def record_authentic_evidence(
+     run_dir: Path,
+     finding_id: str,
+@@ -63,8 +113,8 @@ def record_authentic_evidence(
+     - Versioned canonical evidence envelope hashing request, response, tool, target, and timestamp.
+     - Atomic write with tempfile and sync; returns evidence_intact=False on write failure.
+     """
+-    primary_content = response_data or raw_snippet or request_data
+-    if not primary_content or not str(primary_content).strip():
++    content_bytes = _select_primary_content(request_data, response_data, raw_snippet)
++    if not content_bytes:
+         return {
+             "evidence_hash": None,
+             "evidence_size": 0,
+@@ -79,11 +129,9 @@ def record_authentic_evidence(
+     safe_finding_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(finding_id or "finding"))
+     rel_path = f"evidence/{safe_finding_id}_evidence.txt"
+
+-    # Cryptographic hash of authentic content bytes
+-    if isinstance(primary_content, str):
+-        content_bytes = primary_content.encode("utf-8")
+-    else:
+-        content_bytes = bytes(primary_content)
++    # Cryptographic hash of the selected authentic content bytes.  The
++    # canonical envelope is separately hashed so envelope tampering cannot be
++    # hidden behind an unchanged response body.
+     ev_hash = hashlib.sha256(content_bytes).hexdigest()
+
+     # C13 Fix: Canonical versioned evidence envelope covering complete interaction
+@@ -97,9 +145,11 @@ def record_authentic_evidence(
+         "request": str(request_data) if request_data else "",
+         "response": str(response_data or raw_snippet or ""),
+         "evidence_hash": ev_hash,
++        "evidence_hash_scope": "primary_content_precedence=response>raw_snippet>request",
+         "captured_at": captured_at,
+     }
+     canonical_bytes = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode("utf-8")
++    envelope_hash = hashlib.sha256(canonical_bytes).hexdigest()
+     ev_size = len(canonical_bytes)
+
+     # C07 Fix: Atomic write to avoid partial or corrupted writes
+@@ -131,10 +181,11 @@ def record_authentic_evidence(
+         meta_bytes = json.dumps(
+             {
+                 "finding_id": safe_finding_id,
+-                "title": title,
++                "title": envelope["title"],
+                 "evidence_hash": ev_hash,
++                "evidence_envelope_hash": envelope_hash,
+                 "evidence_size": ev_size,
+-                "evidence_type": evidence_type,
++                "evidence_type": envelope["evidence_type"],
+                 "evidence_file": rel_path,
+                 "captured_at": captured_at,
+                 "envelope": envelope,
+@@ -166,6 +217,7 @@ def record_authentic_evidence(
+
+     return {
+         "evidence_hash": ev_hash,
++        "evidence_envelope_hash": envelope_hash,
+         "evidence_size": ev_size,
+         "evidence_file": rel_path,
+         "evidence_type": evidence_type,
+@@ -176,11 +228,14 @@ def record_authentic_evidence(
+
+
+ def verify_evidence_integrity(run_dir: Path, finding: dict[str, Any]) -> dict[str, Any]:
+-    """Verify that the stored evidence file exists and matches its recorded SHA-256 hash.
++    """Verify evidence content, canonical envelope, and metadata consistency.
+
+     Identifies:
+-    - 'intact': Authentic evidence file present and hash matches perfectly.
++    - 'intact': Authentic content, envelope, and metadata all match.
+     - 'modified': Evidence file exists but hash differs (tampering/corruption).
++    - 'metadata_modified': Evidence bytes are intact but the sidecar disagrees
++      with the canonical envelope.
++    - 'metadata_missing': Evidence exists but its required sidecar is absent.
+     - 'legacy_synthetic': Legacy historical run with synthetic string hash (no genuine capture on disk).
+     - 'missing': Stated evidence file is missing.
+     """
+@@ -218,7 +273,16 @@ def verify_evidence_integrity(run_dir: Path, finding: dict[str, Any]) -> dict[st
+                 "message": f"Evidence artifact file reference missing for {finding_id}.",
+             }
+
+-    ev_path = run_dir / rel_file
++    evidence_root = (run_dir / "evidence").resolve()
++    ev_path = (run_dir / str(rel_file)).resolve()
++    if not ev_path.is_relative_to(evidence_root):
++        return {
++            "status": "modified",
++            "evidence_intact": False,
++            "recorded_hash": recorded_hash,
++            "evidence_file": str(rel_file),
++            "message": "Evidence artifact path escapes the evidence directory.",
++        }
+     if not ev_path.is_file():
+         return {
+             "status": "missing",
+@@ -230,35 +294,74 @@ def verify_evidence_integrity(run_dir: Path, finding: dict[str, Any]) -> dict[st
+
+     try:
+         actual_bytes = ev_path.read_bytes()
+-        actual_hash = hashlib.sha256(actual_bytes).hexdigest()
+-        if actual_hash.lower() == recorded_hash.lower():
++        actual_envelope_hash = hashlib.sha256(actual_bytes).hexdigest()
++        try:
++            env_data = json.loads(actual_bytes.decode("utf-8"))
++        except (UnicodeDecodeError, json.JSONDecodeError):
++            env_data = None
++        if isinstance(env_data, dict):
++            primary_hash = _envelope_primary_hash(env_data)
++            if primary_hash.lower() != str(recorded_hash).lower():
++                return {
++                    "status": "modified",
++                    "evidence_intact": False,
++                    "expected_hash": recorded_hash,
++                    "actual_hash": primary_hash,
++                    "evidence_file": str(rel_file),
++                    "message": "Primary evidence content hash mismatch.",
++                }
++            recorded_envelope_hash = finding.get("evidence_envelope_hash")
++            if (
++                recorded_envelope_hash
++                and actual_envelope_hash.lower() != str(recorded_envelope_hash).lower()
++            ):
++                return {
++                    "status": "modified",
++                    "evidence_intact": False,
++                    "expected_hash": recorded_envelope_hash,
++                    "actual_hash": actual_envelope_hash,
++                    "evidence_file": str(rel_file),
++                    "message": "Canonical evidence envelope hash mismatch.",
++                }
++            meta_path = ev_path.parent / f"{env_data.get('finding_id', '')}_meta.json"
++            if not meta_path.is_file():
++                return {
++                    "status": "metadata_missing",
++                    "evidence_intact": False,
++                    "evidence_artifact_intact": True,
++                    "evidence_hash": primary_hash,
++                    "evidence_file": str(rel_file),
++                    "message": "Evidence sidecar metadata is missing.",
++                }
++            try:
++                metadata = json.loads(meta_path.read_text(encoding="utf-8"))
++            except (OSError, json.JSONDecodeError):
++                metadata = None
++            expected_metadata = _expected_metadata(
++                env_data, str(rel_file), len(actual_bytes), actual_envelope_hash
++            )
++            if metadata != expected_metadata:
++                return {
++                    "status": "metadata_modified",
++                    "evidence_intact": False,
++                    "evidence_artifact_intact": True,
++                    "evidence_hash": primary_hash,
++                    "evidence_file": str(rel_file),
++                    "message": "Evidence artifact is intact but its metadata sidecar differs from the canonical envelope.",
++                }
+             return {
+                 "status": "intact",
+                 "evidence_intact": True,
+-                "evidence_hash": actual_hash,
++                "evidence_hash": primary_hash,
++                "evidence_envelope_hash": actual_envelope_hash,
+                 "evidence_size": len(actual_bytes),
+                 "evidence_file": str(rel_file),
+             }
+-        try:
+-            env_data = json.loads(actual_bytes.decode("utf-8"))
+-            if isinstance(env_data, dict):
+-                resp_text = env_data.get("response") or ""
+-                resp_hash = hashlib.sha256(resp_text.encode("utf-8")).hexdigest()
+-                if resp_hash.lower() == recorded_hash.lower():
+-                    return {
+-                        "status": "intact",
+-                        "evidence_intact": True,
+-                        "evidence_hash": recorded_hash,
+-                        "evidence_size": len(actual_bytes),
+-                        "evidence_file": str(rel_file),
+-                    }
+-        except Exception:
+-            pass
+         return {
+             "status": "modified",
+             "evidence_intact": False,
+             "expected_hash": recorded_hash,
+-            "actual_hash": actual_hash,
++            "actual_hash": actual_envelope_hash,
+             "evidence_file": str(rel_file),
+             "message": "Cryptographic hash mismatch. Evidence artifact has been modified or corrupted.",
+         }

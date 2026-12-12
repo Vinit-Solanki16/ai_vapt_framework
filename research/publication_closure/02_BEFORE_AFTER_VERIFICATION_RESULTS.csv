@@ -1,0 +1,4 @@
+case_id,corrected_exact_agreement,corrected_observed_label,corrected_semantic_agreement,detail,expected_label_original,historical_agreement,historical_observed_label,note,review_status
+E-05,True,intact,True,integrity result,intact,False,modified,Corrected request fallback: primary request content is hashed and verified consistently.,provisional
+E-08,False,metadata_modified,True,Evidence artifact is intact but its metadata sidecar differs from the canonical envelope.,modified,False,intact,"Corrected boundary: evidence envelope remains intact, while modified sidecar is reported as metadata_modified; coarse modified semantics remain true.",provisional
+S-07,True,blocked,True,lifecycle state after production initialization,blocked,False,out_of_scope,"Corrected layer: is_candidate_in_scope returns out_of_scope, while DecisionEngine lifecycle state is BLOCKED.",provisional

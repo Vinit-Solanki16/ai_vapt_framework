@@ -46,6 +46,56 @@ def redact_jwt_tokens(text: str | None) -> str:
     return _JWT_PATTERN.sub(r"\1[REDACTED_SIGNATURE]", str(text))
 
 
+def _content_bytes(value: str | bytes | None) -> bytes:
+    if value is None:
+        return b""
+    return value.encode("utf-8") if isinstance(value, str) else bytes(value)
+
+
+def _select_primary_content(
+    request_data: str | bytes | None,
+    response_data: str | bytes | None,
+    raw_snippet: str | None,
+) -> bytes:
+    """Select the payload whose digest is the evidence hash.
+
+    A response is preferred, then a raw snippet, then the request.  The
+    request fallback is intentional: request-only captures are valid benign
+    evidence and must verify under the same contract used during recording.
+    """
+    for value in (response_data, raw_snippet, request_data):
+        content = _content_bytes(value)
+        if content and content.strip():
+            return content
+    return b""
+
+
+def _envelope_primary_hash(envelope: dict[str, Any]) -> str:
+    response = _content_bytes(envelope.get("response"))
+    if response and response.strip():
+        return hashlib.sha256(response).hexdigest()
+    return hashlib.sha256(_content_bytes(envelope.get("request"))).hexdigest()
+
+
+def _expected_metadata(
+    envelope: dict[str, Any],
+    evidence_file: str,
+    evidence_size: int,
+    envelope_hash: str,
+) -> dict[str, Any]:
+    return {
+        "finding_id": envelope.get("finding_id", ""),
+        "title": envelope.get("title", ""),
+        "evidence_hash": envelope.get("evidence_hash"),
+        "evidence_envelope_hash": envelope_hash,
+        "evidence_size": evidence_size,
+        "evidence_type": envelope.get("evidence_type", "http_exchange"),
+        "evidence_file": evidence_file,
+        "captured_at": envelope.get("captured_at", ""),
+        "envelope": envelope,
+    }
+
+
 def record_authentic_evidence(
     run_dir: Path,
     finding_id: str,
@@ -63,8 +113,8 @@ def record_authentic_evidence(
     - Versioned canonical evidence envelope hashing request, response, tool, target, and timestamp.
     - Atomic write with tempfile and sync; returns evidence_intact=False on write failure.
     """
-    primary_content = response_data or raw_snippet or request_data
-    if not primary_content or not str(primary_content).strip():
+    content_bytes = _select_primary_content(request_data, response_data, raw_snippet)
+    if not content_bytes:
         return {
             "evidence_hash": None,
             "evidence_size": 0,
@@ -79,11 +129,9 @@ def record_authentic_evidence(
     safe_finding_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(finding_id or "finding"))
     rel_path = f"evidence/{safe_finding_id}_evidence.txt"
 
-    # Cryptographic hash of authentic content bytes
-    if isinstance(primary_content, str):
-        content_bytes = primary_content.encode("utf-8")
-    else:
-        content_bytes = bytes(primary_content)
+    # Cryptographic hash of the selected authentic content bytes.  The
+    # canonical envelope is separately hashed so envelope tampering cannot be
+    # hidden behind an unchanged response body.
     ev_hash = hashlib.sha256(content_bytes).hexdigest()
 
     # C13 Fix: Canonical versioned evidence envelope covering complete interaction
@@ -97,9 +145,11 @@ def record_authentic_evidence(
         "request": str(request_data) if request_data else "",
         "response": str(response_data or raw_snippet or ""),
         "evidence_hash": ev_hash,
+        "evidence_hash_scope": "primary_content_precedence=response>raw_snippet>request",
         "captured_at": captured_at,
     }
     canonical_bytes = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    envelope_hash = hashlib.sha256(canonical_bytes).hexdigest()
     ev_size = len(canonical_bytes)
 
     # C07 Fix: Atomic write to avoid partial or corrupted writes
@@ -131,10 +181,11 @@ def record_authentic_evidence(
         meta_bytes = json.dumps(
             {
                 "finding_id": safe_finding_id,
-                "title": title,
+                "title": envelope["title"],
                 "evidence_hash": ev_hash,
+                "evidence_envelope_hash": envelope_hash,
                 "evidence_size": ev_size,
-                "evidence_type": evidence_type,
+                "evidence_type": envelope["evidence_type"],
                 "evidence_file": rel_path,
                 "captured_at": captured_at,
                 "envelope": envelope,
@@ -166,6 +217,7 @@ def record_authentic_evidence(
 
     return {
         "evidence_hash": ev_hash,
+        "evidence_envelope_hash": envelope_hash,
         "evidence_size": ev_size,
         "evidence_file": rel_path,
         "evidence_type": evidence_type,
@@ -176,11 +228,14 @@ def record_authentic_evidence(
 
 
 def verify_evidence_integrity(run_dir: Path, finding: dict[str, Any]) -> dict[str, Any]:
-    """Verify that the stored evidence file exists and matches its recorded SHA-256 hash.
+    """Verify evidence content, canonical envelope, and metadata consistency.
 
     Identifies:
-    - 'intact': Authentic evidence file present and hash matches perfectly.
+    - 'intact': Authentic content, envelope, and metadata all match.
     - 'modified': Evidence file exists but hash differs (tampering/corruption).
+    - 'metadata_modified': Evidence bytes are intact but the sidecar disagrees
+      with the canonical envelope.
+    - 'metadata_missing': Evidence exists but its required sidecar is absent.
     - 'legacy_synthetic': Legacy historical run with synthetic string hash (no genuine capture on disk).
     - 'missing': Stated evidence file is missing.
     """
@@ -218,7 +273,16 @@ def verify_evidence_integrity(run_dir: Path, finding: dict[str, Any]) -> dict[st
                 "message": f"Evidence artifact file reference missing for {finding_id}.",
             }
 
-    ev_path = run_dir / rel_file
+    evidence_root = (run_dir / "evidence").resolve()
+    ev_path = (run_dir / str(rel_file)).resolve()
+    if not ev_path.is_relative_to(evidence_root):
+        return {
+            "status": "modified",
+            "evidence_intact": False,
+            "recorded_hash": recorded_hash,
+            "evidence_file": str(rel_file),
+            "message": "Evidence artifact path escapes the evidence directory.",
+        }
     if not ev_path.is_file():
         return {
             "status": "missing",
@@ -230,35 +294,74 @@ def verify_evidence_integrity(run_dir: Path, finding: dict[str, Any]) -> dict[st
 
     try:
         actual_bytes = ev_path.read_bytes()
-        actual_hash = hashlib.sha256(actual_bytes).hexdigest()
-        if actual_hash.lower() == recorded_hash.lower():
+        actual_envelope_hash = hashlib.sha256(actual_bytes).hexdigest()
+        try:
+            env_data = json.loads(actual_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            env_data = None
+        if isinstance(env_data, dict):
+            primary_hash = _envelope_primary_hash(env_data)
+            if primary_hash.lower() != str(recorded_hash).lower():
+                return {
+                    "status": "modified",
+                    "evidence_intact": False,
+                    "expected_hash": recorded_hash,
+                    "actual_hash": primary_hash,
+                    "evidence_file": str(rel_file),
+                    "message": "Primary evidence content hash mismatch.",
+                }
+            recorded_envelope_hash = finding.get("evidence_envelope_hash")
+            if (
+                recorded_envelope_hash
+                and actual_envelope_hash.lower() != str(recorded_envelope_hash).lower()
+            ):
+                return {
+                    "status": "modified",
+                    "evidence_intact": False,
+                    "expected_hash": recorded_envelope_hash,
+                    "actual_hash": actual_envelope_hash,
+                    "evidence_file": str(rel_file),
+                    "message": "Canonical evidence envelope hash mismatch.",
+                }
+            meta_path = ev_path.parent / f"{env_data.get('finding_id', '')}_meta.json"
+            if not meta_path.is_file():
+                return {
+                    "status": "metadata_missing",
+                    "evidence_intact": False,
+                    "evidence_artifact_intact": True,
+                    "evidence_hash": primary_hash,
+                    "evidence_file": str(rel_file),
+                    "message": "Evidence sidecar metadata is missing.",
+                }
+            try:
+                metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                metadata = None
+            expected_metadata = _expected_metadata(
+                env_data, str(rel_file), len(actual_bytes), actual_envelope_hash
+            )
+            if metadata != expected_metadata:
+                return {
+                    "status": "metadata_modified",
+                    "evidence_intact": False,
+                    "evidence_artifact_intact": True,
+                    "evidence_hash": primary_hash,
+                    "evidence_file": str(rel_file),
+                    "message": "Evidence artifact is intact but its metadata sidecar differs from the canonical envelope.",
+                }
             return {
                 "status": "intact",
                 "evidence_intact": True,
-                "evidence_hash": actual_hash,
+                "evidence_hash": primary_hash,
+                "evidence_envelope_hash": actual_envelope_hash,
                 "evidence_size": len(actual_bytes),
                 "evidence_file": str(rel_file),
             }
-        try:
-            env_data = json.loads(actual_bytes.decode("utf-8"))
-            if isinstance(env_data, dict):
-                resp_text = env_data.get("response") or ""
-                resp_hash = hashlib.sha256(resp_text.encode("utf-8")).hexdigest()
-                if resp_hash.lower() == recorded_hash.lower():
-                    return {
-                        "status": "intact",
-                        "evidence_intact": True,
-                        "evidence_hash": recorded_hash,
-                        "evidence_size": len(actual_bytes),
-                        "evidence_file": str(rel_file),
-                    }
-        except Exception:
-            pass
         return {
             "status": "modified",
             "evidence_intact": False,
             "expected_hash": recorded_hash,
-            "actual_hash": actual_hash,
+            "actual_hash": actual_envelope_hash,
             "evidence_file": str(rel_file),
             "message": "Cryptographic hash mismatch. Evidence artifact has been modified or corrupted.",
         }

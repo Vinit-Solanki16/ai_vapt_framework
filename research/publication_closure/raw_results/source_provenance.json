@@ -1,0 +1,18 @@
+{
+  "base_commit_before_closure": "60616cdab013123e0095e711ac449c94d7f76da9",
+  "branch": "research/v1.7.1-validation",
+  "credentials_accessed": false,
+  "current_commit_at_generation": "60616cdab013123e0095e711ac449c94d7f76da9",
+  "original_manifest_sha256": "892b0583f47bef22748b6235b40583564d24df80f6efff393fbf94c5dad50449",
+  "previous_final_manifest_sha256": "62cc7b7f03453e73ef4c18a4226b04ffad7d7e697249832e47a0ad3d53080b51",
+  "provider_requests": 0,
+  "source_files_changed": [
+    "strix/report/evidence.py",
+    "strix/core/decision_engine/engine.py",
+    "strix/core/gap_run.py"
+  ],
+  "test_files_added": [
+    "research/tests/test_publication_closure.py"
+  ],
+  "uv_lock_sha256": "0975735ff41af4b3ba9f543f24177983e53be9ebe6f7dbdaafdd4f77094b88a2"
+}

@@ -174,6 +174,45 @@ class DecisionEngine:
                 result="Candidate not found",
             )
 
+        terminal_states = {
+            CandidateState.VALIDATED,
+            CandidateState.VERIFIED_VULNERABILITY,
+            CandidateState.RULED_OUT,
+            CandidateState.RULED_OUT_WITH_EVIDENCE,
+            CandidateState.ABANDONED,
+            CandidateState.BLOCKED,
+            CandidateState.FALSE_POSITIVE,
+        }
+        if cand.attempts >= self.pivot_threshold or cand.state in terminal_states:
+            reason_text = (
+                f"Attempt rejected for {candidate_id}: terminal state {cand.state.value}"
+                if cand.state in terminal_states
+                else f"Attempt limit k={self.pivot_threshold} already reached for {candidate_id}"
+            )
+            self._tracer.log("REJECTED", reason_text)
+            self.pivot_events.append(
+                PivotEvent(
+                    type="REJECTED",
+                    event="GAP2_ATTEMPT_REJECTED",
+                    candidate_id=candidate_id,
+                    attempt=cand.attempts,
+                    max_attempts=self.pivot_threshold,
+                    reason=reason_text,
+                    probe_outcome=probe_outcome or outcome.value,
+                    pivot_executed=False,
+                    result="Attempt not counted",
+                )
+            )
+            return PivotAction(
+                action=PivotActionType.COMPLETE,
+                candidate_id=candidate_id,
+                attempt=cand.attempts,
+                max_attempts=self.pivot_threshold,
+                reason=reason_text,
+                probe_outcome=probe_outcome or outcome.value,
+                result="Attempt rejected; candidate is terminal or exhausted",
+            )
+
         cand.attempts += 1
         cand.outcome = outcome
         cand.detail = detail

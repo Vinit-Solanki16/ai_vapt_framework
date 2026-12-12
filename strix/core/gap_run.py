@@ -85,6 +85,7 @@ class GapRun:
     def save(self) -> None:
         payload: dict[str, Any] = {
             "run_id": self.run_id,
+            "threshold": self.threshold,
             "candidates": {cid: c.to_dict() for cid, c in self.candidates.items()},
             "probe_outcomes": self.probe_outcomes,
             "decision_trace": self.decision_trace,
@@ -111,6 +112,10 @@ class GapRun:
             logger.warning("GAP state unreadable for run %s: %s", run_id, exc)
             return gap
         if isinstance(data, dict):
+            try:
+                gap.threshold = max(1, int(data.get("threshold", gap.threshold)))
+            except (TypeError, ValueError):
+                logger.warning("GAP state threshold invalid for run %s; using default", run_id)
             for cid, cd in (data.get("candidates") or {}).items():
                 if isinstance(cd, dict):
                     gap.candidates[cid] = GapCandidate.from_dict(cid, cd)
@@ -338,6 +343,69 @@ class GapRun:
                 outcome=outcome,
                 detail=detail,
                 agent_attempts=cand.attempts,
+            )
+            self.save()
+            return entry
+
+        terminal_statuses = {"validated", "abandoned", "blocked", "unresolved"}
+        if cand.attempts >= cand.max_attempts or cand.status in terminal_statuses:
+            if (
+                pivot_executed
+                and alternative_candidate
+                and str(candidate_id) != str(alternative_candidate)
+                and pivot_result
+            ):
+                if tool_invocation_id is _MISSING_TOOL_ID:
+                    tool_invocation_id = f"EXEC-PIVOT-{candidate_id}-{_now()}"
+                if not tool_invocation_id or not str(tool_invocation_id).strip():
+                    raise GapRunError("an executed pivot requires a non-empty tool invocation ID")
+                entry = {
+                    "candidate_id": candidate_id,
+                    "outcome": outcome,
+                    "detail": detail,
+                    "retry_reason": retry_reason,
+                    "alternative_candidate": alternative_candidate,
+                    "pivot_executed": True,
+                    "pivot_result": pivot_result,
+                    "tool_invocation_id": str(tool_invocation_id).strip(),
+                    "at": _now(),
+                    "accepted": True,
+                    "attempt_counted": False,
+                    "rejection_reason": "source candidate terminal; alternative execution recorded without a source retry",
+                }
+                self.probe_outcomes.append(entry)
+                self.decision_trace.append(entry)
+                if not prior_pivot_decision:
+                    self.link_pivot_execution(
+                        candidate_id, alternative_candidate, pivot_result, detail
+                    )
+                self.save()
+                return entry
+            rejection_reason = (
+                f"attempt limit {cand.max_attempts} already reached"
+                if cand.attempts >= cand.max_attempts
+                else f"candidate status {cand.status} is terminal"
+            )
+            entry = {
+                "candidate_id": candidate_id,
+                "outcome": outcome,
+                "detail": detail,
+                "retry_reason": retry_reason,
+                "alternative_candidate": "",
+                "pivot_executed": False,
+                "pivot_result": "",
+                "tool_invocation_id": None,
+                "at": _now(),
+                "accepted": False,
+                "rejected": True,
+                "rejection_reason": rejection_reason,
+            }
+            self.probe_outcomes.append(entry)
+            self._record(
+                "probe_rejected",
+                candidate_id=candidate_id,
+                outcome=outcome,
+                reason=rejection_reason,
             )
             self.save()
             return entry

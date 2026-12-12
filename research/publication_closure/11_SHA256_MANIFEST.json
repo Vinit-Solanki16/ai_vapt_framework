@@ -1,0 +1,180 @@
+{
+  "artifact_version": "1.0-v1-targeted-closure",
+  "credentials_accessed": false,
+  "excluded_from_manifest": [
+    "11_SHA256_MANIFEST.json",
+    "raw_results/archive_integrity.json"
+  ],
+  "files": [
+    {
+      "bytes": 2231,
+      "path": "00_CLOSURE_MASTER_FINDINGS.md",
+      "sha256": "f5466c44db8b838710e6ef607aae221f5e4bb3780b31358b46ddb38286900ac1"
+    },
+    {
+      "bytes": 1696,
+      "path": "01_EVIDENCE_CONTRACT_RESOLUTION.md",
+      "sha256": "4e3581f74c92afa52e1c078037361208b5e902dc8a80726dd3c0e281fe37c5bb"
+    },
+    {
+      "bytes": 879,
+      "path": "02_BEFORE_AFTER_VERIFICATION_RESULTS.csv",
+      "sha256": "fb401f379dbe02300649f983ab54ecd8e587367f023f79d2176a59e27c0596ef"
+    },
+    {
+      "bytes": 750,
+      "path": "03_DISTINCT_HELD_OUT_VALIDATION.md",
+      "sha256": "ec183b81b0e82eee9cdf8ba1a6822f7be4057462bcbf8263e9430351a0b1fcbd"
+    },
+    {
+      "bytes": 1113,
+      "path": "04_UPDATED_MATHEMATICAL_AND_STATE_VALIDATION.md",
+      "sha256": "d340075e105fa682a85157db1b0704ce1b4592f14ad2f4c75c8b04e7862dd65a"
+    },
+    {
+      "bytes": 1046,
+      "path": "05_STATISTICAL_AND_COMPARATIVE_ANALYSIS.md",
+      "sha256": "b49dde7870d725c12039349a66d6920fec54f529a70800e5890e08b2a41440c6"
+    },
+    {
+      "bytes": 562,
+      "path": "06_RESOURCE_AND_PERFORMANCE_RESULTS.md",
+      "sha256": "73bb3dc83fb467527a8039225a45b88a6ab8dde10cf043750c4f21c590f0e931"
+    },
+    {
+      "bytes": 954,
+      "path": "07_SOURCE_AND_TEST_PROVENANCE.md",
+      "sha256": "aec46648c3926eef6937332be2473c8a2f03ec5461433b03187ab9a4700c4cf1"
+    },
+    {
+      "bytes": 1751,
+      "path": "08_CLAIM_TO_EVIDENCE_MATRIX.csv",
+      "sha256": "afb4353b5e746ffcff6f1408b68bc49a1408184833d23d7c0f9972c2f5c497e9"
+    },
+    {
+      "bytes": 684,
+      "path": "08_PROVIDER_INTEGRATION_BLOCKER.md",
+      "sha256": "6e529fe71f5ec36e7e42d731172a1e48615571cbd100792cac1c41fa5542d384"
+    },
+    {
+      "bytes": 1130,
+      "path": "09_HUMAN_ADJUDICATION_CHECKLIST.csv",
+      "sha256": "a00ec618f6dd9287d39b9ecdc01c4c63b248ab197a39ec1f6af7a807d78d864a"
+    },
+    {
+      "bytes": 976,
+      "path": "10_REPRODUCTION_INSTRUCTIONS.md",
+      "sha256": "1572a148372003999a18ce779f44f8efa6d37d79af8513a60adb38344b7dbad4"
+    },
+    {
+      "bytes": 1135,
+      "path": "CLOSURE_DATASET_METHODOLOGY.md",
+      "sha256": "1008fbf1086a6d688d00a823c10f175c701ec08cd7cdf11ef56871934a3dd24c"
+    },
+    {
+      "bytes": 1902,
+      "path": "analysis/reproduce_original_metrics.py",
+      "sha256": "1e33ffa5c61ef29cc5a2ba4b42fe35f36c8e65204117254e051cff8abe23cb88"
+    },
+    {
+      "bytes": 10113,
+      "path": "datasets/distinct_held_out_validation_cases.jsonl",
+      "sha256": "23f0612ca35fa38f009c4978f4f7fab1ab86ce596c3927c625dbcaed14488002"
+    },
+    {
+      "bytes": 115,
+      "path": "raw_results/closure_resource_measurement.json",
+      "sha256": "83132508b718d2c268020de0fb5992eef779e333de1f944dd5c7ca6ce94e9a6a"
+    },
+    {
+      "bytes": 2020,
+      "path": "raw_results/discrepancy_before_after.json",
+      "sha256": "b260d9616aed2d0cccea1a6f87aea594b2c58096644cde04dc6e333881d9ca3e"
+    },
+    {
+      "bytes": 1668,
+      "path": "raw_results/distinct_held_out_summary.json",
+      "sha256": "581d09b8e4eee676a1a1578c113307151308453b2f37e652e8775c9a50a812b9"
+    },
+    {
+      "bytes": 6586,
+      "path": "raw_results/final_full_regression.log",
+      "sha256": "d37a1a8729e5dd6921862ad121ea32e12041166942b8e598b6ce507b228704d6"
+    },
+    {
+      "bytes": 120,
+      "path": "raw_results/final_full_regression_summary.json",
+      "sha256": "f710aad929e9f5180befbc51826972d9268e22df663985334aceba99d59d5a26"
+    },
+    {
+      "bytes": 763,
+      "path": "raw_results/source_provenance.json",
+      "sha256": "077ef430a1a71ce152a2f742cf27124eff2ef1449767faa6d62af25ea3f70320"
+    },
+    {
+      "bytes": 521,
+      "path": "sanitized_logs/closure_commands.log",
+      "sha256": "371339fd93b720f27378753d0ff6045f84e4e100e92737e1da6850649aede06c"
+    },
+    {
+      "bytes": 55,
+      "path": "scripts/__init__.py",
+      "sha256": "59a45ae9fa34c0cbf18187e1848a1806d23723e814abdc6c65ce1838e364ab49"
+    },
+    {
+      "bytes": 4401,
+      "path": "scripts/build_closure_archive.py",
+      "sha256": "7a03425ed6fc3a829d7eeb51b9450aebd55fc03c34682fa1f6066e03d03ad6d1"
+    },
+    {
+      "bytes": 24051,
+      "path": "scripts/generate_closure_artifacts.py",
+      "sha256": "4e52a1b89bdd84a2ce412348ae3404827afff9cbe63237bdae72cc43566e1204"
+    },
+    {
+      "bytes": 19849,
+      "path": "scripts/run_closure_verification.py",
+      "sha256": "351751e02856bbb8f03735d1fc3bf273fe3736bfc55d095e5d8d460aab6ce576"
+    },
+    {
+      "bytes": 26028,
+      "path": "scripts/run_final_verification_reference.py",
+      "sha256": "936255aeb51c0bd72ea8fff5686cff255114fecd466b1c88334ec2aa4b2cd31b"
+    },
+    {
+      "bytes": 22666,
+      "path": "source_changes/production_and_test_changes.diff",
+      "sha256": "f5761edb9526680706eda934cba37e51829a078f0dc5353979f1fbb74b0a6931"
+    },
+    {
+      "bytes": 4916,
+      "path": "source_changes/test_publication_closure.py",
+      "sha256": "7027425ddeed2dbe00fd51387540204674f40a39e9a54087cbfc82d836ab5177"
+    },
+    {
+      "bytes": 8566,
+      "path": "tables/corrected_original_audit.csv",
+      "sha256": "2309f57edf2793b5098af138c1a3dfb1ecea8520ea1744751fc3249efc8e5d82"
+    },
+    {
+      "bytes": 2105,
+      "path": "tables/distinct_held_out_results.csv",
+      "sha256": "cef3d5823bcab6cc75e74493c147576bf8aebc2ed8771d8ad727f8fdda5cba27"
+    },
+    {
+      "bytes": 14590,
+      "path": "tests/test_phase_b_gates.py",
+      "sha256": "910ab67d28e0f6070df29b036dc10c025e55ac1d69ac3544d8ec3adaa2f34212"
+    },
+    {
+      "bytes": 4916,
+      "path": "tests/test_publication_closure.py",
+      "sha256": "7027425ddeed2dbe00fd51387540204674f40a39e9a54087cbfc82d836ab5177"
+    }
+  ],
+  "final_packaging_parent_commit": "to be recorded after initial closure commit",
+  "generated_utc": "2026-12-12T13:27:19.537295+00:00",
+  "previous_artifacts_preserved": true,
+  "provider_requests": 0,
+  "source_commit_at_generation": "60616cdab013123e0095e711ac449c94d7f76da9"
+}
