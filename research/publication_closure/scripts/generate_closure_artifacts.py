@@ -393,6 +393,9 @@ def write_provenance_and_diff() -> None:
         "strix/core/gap_run.py",
         "research/tests/test_publication_closure.py",
     )
+    previous_diff = CLOSURE / "source_changes/production_and_test_changes.diff"
+    if not source_diff and previous_diff.is_file():
+        source_diff = previous_diff.read_text(encoding="utf-8")
     write_text(
         CLOSURE / "source_changes/production_and_test_changes.diff",
         "\n".join(line.rstrip() for line in source_diff.splitlines()),

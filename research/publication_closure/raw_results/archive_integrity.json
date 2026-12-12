@@ -128,7 +128,7 @@
     {
       "bytes": 763,
       "path": "research/publication_closure/raw_results/source_provenance.json",
-      "sha256": "077ef430a1a71ce152a2f742cf27124eff2ef1449767faa6d62af25ea3f70320"
+      "sha256": "6e6ad62d7db07f0decb9ce462a8b93142d396ce8774f01254b7692823558ec1a"
     },
     {
       "bytes": 521,
@@ -146,9 +146,9 @@
       "sha256": "7a03425ed6fc3a829d7eeb51b9450aebd55fc03c34682fa1f6066e03d03ad6d1"
     },
     {
-      "bytes": 24051,
+      "bytes": 24247,
       "path": "research/publication_closure/scripts/generate_closure_artifacts.py",
-      "sha256": "4e52a1b89bdd84a2ce412348ae3404827afff9cbe63237bdae72cc43566e1204"
+      "sha256": "706c7d38df6f6ea302632234282d58a0bc22d060d5998745e9a9088281afce06"
     },
     {
       "bytes": 19849,

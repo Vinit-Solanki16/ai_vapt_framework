@@ -109,7 +109,7 @@
     {
       "bytes": 763,
       "path": "raw_results/source_provenance.json",
-      "sha256": "077ef430a1a71ce152a2f742cf27124eff2ef1449767faa6d62af25ea3f70320"
+      "sha256": "6e6ad62d7db07f0decb9ce462a8b93142d396ce8774f01254b7692823558ec1a"
     },
     {
       "bytes": 521,
@@ -127,9 +127,9 @@
       "sha256": "7a03425ed6fc3a829d7eeb51b9450aebd55fc03c34682fa1f6066e03d03ad6d1"
     },
     {
-      "bytes": 24051,
+      "bytes": 24247,
       "path": "scripts/generate_closure_artifacts.py",
-      "sha256": "4e52a1b89bdd84a2ce412348ae3404827afff9cbe63237bdae72cc43566e1204"
+      "sha256": "706c7d38df6f6ea302632234282d58a0bc22d060d5998745e9a9088281afce06"
     },
     {
       "bytes": 19849,
@@ -172,9 +172,9 @@
       "sha256": "7027425ddeed2dbe00fd51387540204674f40a39e9a54087cbfc82d836ab5177"
     }
   ],
-  "final_packaging_parent_commit": "to be recorded after initial closure commit",
-  "generated_utc": "2026-12-12T13:27:19.537295+00:00",
+  "final_packaging_parent_commit": "2e46c9b",
+  "generated_utc": "2026-12-12T13:27:37.841184+00:00",
   "previous_artifacts_preserved": true,
   "provider_requests": 0,
-  "source_commit_at_generation": "60616cdab013123e0095e711ac449c94d7f76da9"
+  "source_commit_at_generation": "2e46c9b4ef27de6027386cd2d7f12da263298f99"
 }
