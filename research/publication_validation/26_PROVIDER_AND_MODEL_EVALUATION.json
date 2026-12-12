@@ -1,0 +1,18 @@
+{
+  "captured_utc": "2026-12-12T11:15:28+00:00",
+  "credential_provider_labels": [
+    "Groq",
+    "OpenRouter"
+  ],
+  "credentials_workbook_present": true,
+  "decision": "No live provider trial: deterministic campaign completed first, account quota/availability was not independently verified, and no paid inference was authorized.",
+  "keys_exported": false,
+  "keys_printed": false,
+  "model_selected": null,
+  "official_sources": [
+    "https://openrouter.ai/models?pricing=free",
+    "https://openrouter.ai/collections/free-models",
+    "https://console.groq.com/docs/rate-limits"
+  ],
+  "provider_requests_this_campaign": 0
+}

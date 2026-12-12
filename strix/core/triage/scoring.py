@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from strix.core.triage.exploit_assessor import ExploitAssessment, UsabilityRank
@@ -17,11 +18,25 @@ def calculate_composite_score(
         FinalScore = probability * (0.5 + 0.5 * quality_weight)
         where quality_weight: HIGH=1.0, MEDIUM=0.6, LOW=0.3
     """
-    raw_cvss = float(candidate.get("cvss") or candidate.get("cvss_score") or 7.0)
-    base_prob = float(
-        candidate.get("probability") or candidate.get("base_prob") or (raw_cvss / 10.0)
-    )
+    # ``0`` is a valid, explicit value.  Truthiness fallbacks silently turned
+    # an explicit zero probability into the default CVSS-derived probability.
+    # Missing and explicit values must therefore be distinguished.
+    if candidate.get("cvss") is not None:
+        raw_cvss = float(candidate["cvss"])
+    elif candidate.get("cvss_score") is not None:
+        raw_cvss = float(candidate["cvss_score"])
+    else:
+        raw_cvss = 7.0
+
+    if candidate.get("probability") is not None:
+        base_prob = float(candidate["probability"])
+    elif candidate.get("base_prob") is not None:
+        base_prob = float(candidate["base_prob"])
+    else:
+        base_prob = raw_cvss / 10.0
     exposure = float(candidate.get("exposure", 1.0))
+    if not all(math.isfinite(value) for value in (raw_cvss, base_prob, exposure)):
+        raise ValueError("cvss, probability, and exposure must be finite numbers")
     effective_prob = min(1.0, max(0.05, base_prob * exposure))
 
     if assessment.usability_rank == UsabilityRank.HIGH:

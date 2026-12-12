@@ -1,0 +1,13 @@
+{
+  "case_count": 48,
+  "created_utc": "2026-12-12T11:15:28+00:00",
+  "dataset_version": "2.0",
+  "families": {
+    "evidence": 12,
+    "report_scope": 12,
+    "scoring": 12,
+    "state": 12
+  },
+  "labels": "provisional; declared before predictions",
+  "sha256_after_generation": "computed in 23_REPRODUCIBILITY_MANIFEST.json"
+}

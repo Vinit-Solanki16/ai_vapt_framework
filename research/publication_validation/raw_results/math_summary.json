@@ -1,0 +1,38 @@
+{
+  "boundary_rows": [
+    {
+      "case": "missing",
+      "result": 0.7,
+      "status": "accepted"
+    },
+    {
+      "case": "explicit_zero",
+      "result": 0.05,
+      "status": "accepted"
+    },
+    {
+      "case": "zero_exposure",
+      "result": 0.05,
+      "status": "accepted"
+    },
+    {
+      "case": "negative",
+      "result": 0.05,
+      "status": "accepted"
+    },
+    {
+      "case": "nan",
+      "result": null,
+      "status": "rejected:ValueError"
+    }
+  ],
+  "formula": "round(min(1,max(0.05,b*exposure))*(0.5+0.5*w),4)",
+  "max_absolute_error": 0.0,
+  "mismatches": 0,
+  "quality_weights": {
+    "HIGH": 1.0,
+    "LOW": 0.3,
+    "MEDIUM": 0.6
+  },
+  "rows": 1323
+}

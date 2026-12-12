@@ -1,0 +1,9 @@
+{
+  "false_pass_errors": [
+    "Scan category headers has 0 executed tests but is marked PASSED"
+  ],
+  "unbacked_verified_errors": [
+    "candidate_accounting claims verified vulnerabilities but findings is empty"
+  ],
+  "untested_objective_completeness_percent": 0.0
+}

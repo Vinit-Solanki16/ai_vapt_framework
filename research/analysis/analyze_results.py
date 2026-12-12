@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
 from pathlib import Path
+
 
 ROOT = Path(__file__).resolve().parents[2]
 RESEARCH_DIR = ROOT / "research"
@@ -44,7 +46,7 @@ def main() -> None:
         },
     }
     (RESULTS_DIR / "analysis_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(json.dumps(summary, indent=2))
+    sys.stdout.write(json.dumps(summary, indent=2) + "\n")
 
 
 if __name__ == "__main__":

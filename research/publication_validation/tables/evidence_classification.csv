@@ -1,0 +1,5 @@
+case_id,expected,observed
+E-01,intact,intact
+E-02,modified,modified
+E-03,missing,missing
+E-09,missing,none

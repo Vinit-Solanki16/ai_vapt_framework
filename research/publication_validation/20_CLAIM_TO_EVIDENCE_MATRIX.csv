@@ -1,0 +1,6 @@
+claim_id,claim,evidence,status,not_supported
+C1,GAP-1 valid-grid formula is bounded and deterministic,datasets/gap1_sensitivity.csv; 04_GAP1_SENSITIVITY_ANALYSIS.md,SUPPORTED_DETERMINISTIC,calibration/detection accuracy
+C2,GAP-2 candidate attempts satisfy conditional k|C| bound,datasets/gap2_state_results.csv; 05_GAP2_STATE_MACHINE_VALIDATION.md,SUPPORTED_UNDER_ASSUMPTIONS,wall-clock/global requests
+C3,Evidence tampering is detected in fixture pipeline,tables/evidence_classification.csv; 10_EVIDENCE_ASSURANCE_RESULTS.md,SUPPORTED_DETERMINISTIC,semantic truth of findings
+C4,AI-VAPT outperforms upstream/live baselines,no matched live data,NOT_SUPPORTED,all live superiority metrics
+C5,Scoring is model-derived,corrected provenance tests,NOT_SUPPORTED_BY_CURRENT_FUNCTION,provider model execution

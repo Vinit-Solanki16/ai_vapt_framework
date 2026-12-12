@@ -1,0 +1,13 @@
+candidate_count,k,attempts,bound,bound_holds,pivot_events
+1,1,1,1,True,0
+1,2,2,2,True,0
+1,3,3,3,True,0
+2,1,2,2,True,1
+2,2,4,4,True,1
+2,3,6,6,True,1
+4,1,4,4,True,3
+4,2,8,8,True,3
+4,3,12,12,True,3
+6,1,6,6,True,5
+6,2,12,12,True,5
+6,3,18,18,True,5

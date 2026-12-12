@@ -1,0 +1,6 @@
+case,result,status
+missing,0.7,accepted
+explicit_zero,0.05,accepted
+zero_exposure,0.05,accepted
+negative,0.05,accepted
+nan,,rejected:ValueError

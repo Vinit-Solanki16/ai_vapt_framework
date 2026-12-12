@@ -379,6 +379,7 @@ async def _investigate_gap1_candidates(
     target_url: str,
     root_id: str,
     event_sink: StreamEventSink | None,
+    enable_gap2: bool = True,
 ) -> None:
     """Probe every undiscovered GAP-1 candidate with live HTTP requests.
 
@@ -405,22 +406,24 @@ async def _investigate_gap1_candidates(
     # agent-driven GAP-2 pivots become impossible. Keep a private engine for
     # preparatory guidance; the shared one stays available for real decisions
     # tied to actually executed alternatives.
-    prep_decision_engine = DecisionEngine(
-        pivot_threshold=int(getattr(decision_engine, "pivot_threshold", 2)),
-        authorized_targets=list(getattr(decision_engine, "authorized_targets", [])),
-    )
-    prep_decision_engine.initialize(
-        [
-            ActionCandidate(
-                id=c.id,
-                name=c.title,
-                endpoint=c.endpoint,
-                target=c.target or "",
-                max_attempts=int(c.max_attempts),
-            )
-            for c in gap_run.candidates.values()
-        ]
-    )
+    prep_decision_engine: DecisionEngine | None = None
+    if enable_gap2:
+        prep_decision_engine = DecisionEngine(
+            pivot_threshold=int(getattr(decision_engine, "pivot_threshold", 2)),
+            authorized_targets=list(getattr(decision_engine, "authorized_targets", [])),
+        )
+        prep_decision_engine.initialize(
+            [
+                ActionCandidate(
+                    id=c.id,
+                    name=c.title,
+                    endpoint=c.endpoint,
+                    target=c.target or "",
+                    max_attempts=int(c.max_attempts),
+                )
+                for c in gap_run.candidates.values()
+            ]
+        )
 
     base_url = _probe_target_url(target_url)
 
@@ -657,18 +660,22 @@ async def _investigate_gap1_candidates(
             # Feed only the private preparatory engine. The shared engine is
             # reserved for agent-driven decisions so a real alternative can
             # still be recommended and executed by the model.
-            pivot_action = prep_decision_engine.record_outcome(
-                cand.id,
-                out_enum,
-                detail=detail,
-                probe_outcome=outcome,
-                reason="",
-            )
-            pivot_executed = bool(
-                getattr(pivot_action, "action", None) is not None
-                and getattr(pivot_action, "action", None) == PivotActionType.REDIRECT
-            )
-            recommended_next = getattr(pivot_action, "to_candidate", None)
+            if prep_decision_engine is not None:
+                pivot_action = prep_decision_engine.record_outcome(
+                    cand.id,
+                    out_enum,
+                    detail=detail,
+                    probe_outcome=outcome,
+                    reason="",
+                )
+                pivot_executed = bool(
+                    getattr(pivot_action, "action", None) is not None
+                    and getattr(pivot_action, "action", None) == PivotActionType.REDIRECT
+                )
+                recommended_next = getattr(pivot_action, "to_candidate", None)
+            else:
+                pivot_executed = False
+                recommended_next = None
 
             # 3. Sync ReportState accounting (persisted once after the loop).
             try:
@@ -961,7 +968,10 @@ async def run_strix_scan(
         report_state.gap_run = gap_run
         set_global_gap_run(gap_run)
     else:
-        gap_run = None
+        # Keep an inert run-scoped object in the agent context so the runner
+        # remains type-safe and tools can safely receive the same context shape
+        # in every configuration. It is never exposed globally or persisted.
+        gap_run = GapRun(scan_id, state_dir)
         report_state.gap_run = None
         set_global_gap_run(None)
 
@@ -1377,7 +1387,7 @@ async def run_strix_scan(
         # target is not reachable from the host, so probe the loopback address.
         if "host.docker.internal" in target_url:
             target_url = target_url.replace("host.docker.internal", "127.0.0.1")
-        if gap_run.candidates and target_url:
+        if gap1_on and gap_run.candidates and target_url:
             set_scan_phase("gap1_investigation")
             logger.info(
                 "Starting automated GAP-1 investigation of %d candidate(s) against %s",
@@ -1393,6 +1403,7 @@ async def run_strix_scan(
                     target_url=target_url,
                     root_id=root_id,
                     event_sink=event_sink,
+                    enable_gap2=gap2_on,
                 )
             except Exception:
                 logger.exception("GAP-1 investigation failed; continuing to agent loop")
@@ -1509,7 +1520,7 @@ async def run_strix_scan(
     finally:
         configure_spill_writer(None)
         with contextlib.suppress(Exception):
-            if gap_run is not None:
+            if gap1_on or gap2_on:
                 gap_run.save()
             current_rs = get_global_report_state()
             if current_rs is not None:

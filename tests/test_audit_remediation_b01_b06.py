@@ -50,18 +50,18 @@ def test_b01_heuristic_scorer_provenance() -> None:
     assert "network_noise" in assessment.features_used
 
 
-def test_b01_model_scorer_provenance_when_configured() -> None:
-    """Model assessment must record scorer_type='model' with model_name and no fallback reason."""
+def test_b01_model_configuration_does_not_fake_model_provenance() -> None:
+    """Configuration metadata alone must not claim that a model was invoked."""
     assessment = assess_exploit_quality(
         "cmd-injection-01",
         provider="openai",
         model_name="gpt-4o-mini",
         api_key="sk-test-mock-key",
     )
-    assert assessment.scorer_type == "model"
+    assert assessment.scorer_type == "heuristic"
     assert assessment.model_name == "gpt-4o-mini"
-    assert assessment.fallback_reason is None
-    assert assessment.scoring_provenance["scorer_type"] == "model"
+    assert assessment.fallback_reason == "model_evaluation_not_implemented"
+    assert assessment.scoring_provenance["scorer_type"] == "heuristic"
     assert assessment.scoring_provenance["model_name"] == "gpt-4o-mini"
 
 

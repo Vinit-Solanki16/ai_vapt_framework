@@ -1,0 +1,5 @@
+experiment_id,family,n,result,value,status,live
+MATH-GRID,GAP-1,1323,formula_match,0,PASS,False
+RANK-FIXTURE,GAP-1,4,exact_order_agreement,False,DESCRIPTIVE,False
+STATE-BOUND,GAP-2,12,bound_violations,0,PASS,False
+EVIDENCE-FIXTURE,evidence,4,exact_classifications,3,DESCRIPTIVE,False

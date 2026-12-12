@@ -9,9 +9,10 @@ import os
 import signal
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
 
 ROOT = Path(__file__).resolve().parents[2]
 RESEARCH_DIR = ROOT / "research"
@@ -38,31 +39,54 @@ def run_bounded_command(
     )
     try:
         stdout, stderr = proc.communicate(timeout=timeout_s)
-        return {"status": "COMPLETED" if proc.returncode == 0 else "FAILED", "returncode": proc.returncode, "stdout": stdout, "stderr": stderr}
+        return {
+            "status": "COMPLETED" if proc.returncode == 0 else "FAILED",
+            "returncode": proc.returncode,
+            "stdout": stdout,
+            "stderr": stderr,
+        }
     except subprocess.TimeoutExpired:
         os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         proc.wait()
-        return {"status": "TIMED_OUT", "returncode": -9, "stdout": "", "stderr": f"Exceeded {timeout_s}s wall-clock deadline"}
+        return {
+            "status": "TIMED_OUT",
+            "returncode": -9,
+            "stdout": "",
+            "stderr": f"Exceeded {timeout_s}s wall-clock deadline",
+        }
 
 
 def cmd_preflight() -> int:
     report = {
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-        "git_branch": subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=ROOT, text=True).strip(),
-        "docker_available": subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0,
+        "timestamp_utc": datetime.now(UTC).isoformat(),
+        "git_head": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip(),
+        "git_branch": subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=ROOT, text=True
+        ).strip(),
+        "docker_available": subprocess.run(
+            ["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ).returncode
+        == 0,
     }
-    (RESEARCH_DIR / "manifests" / "preflight_status.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps(report, indent=2))
+    (RESEARCH_DIR / "manifests" / "preflight_status.json").write_text(
+        json.dumps(report, indent=2) + "\n"
+    )
+    sys.stdout.write(json.dumps(report, indent=2) + "\n")
     return 0
 
 
 def cmd_verify() -> int:
-    return subprocess.run(["uv", "run", "pytest", "research/tests/test_phase_b_gates.py", "-v"], cwd=ROOT).returncode
+    return subprocess.run(
+        ["uv", "run", "pytest", "research/tests/test_phase_b_gates.py", "-v"], cwd=ROOT
+    ).returncode
 
 
 def cmd_analyze() -> int:
-    return subprocess.run(["uv", "run", "python", "research/analysis/analyze_results.py"], cwd=ROOT).returncode
+    return subprocess.run(
+        ["uv", "run", "python", "research/analysis/analyze_results.py"], cwd=ROOT
+    ).returncode
 
 
 def main() -> int:

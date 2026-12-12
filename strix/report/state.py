@@ -232,9 +232,16 @@ def get_global_gap_run() -> GapRun | None:
     return _global_gap_run
 
 
-def set_global_gap_run(gap_run: GapRun) -> None:
+def set_global_gap_run(gap_run: GapRun | None) -> None:
     global _global_gap_run  # noqa: PLW0603
+    previous_gap_run = _global_gap_run
     _global_gap_run = gap_run
+    if gap_run is None:
+        if previous_gap_run is not None:
+            _active_gap_runs.pop(previous_gap_run.run_id, None)
+        if _global_report_state is not None:
+            _global_report_state.gap_run = None
+        return
     _active_gap_runs[gap_run.run_id] = gap_run
     if _global_report_state is not None and _global_report_state.run_id == gap_run.run_id:
         _global_report_state.gap_run = gap_run

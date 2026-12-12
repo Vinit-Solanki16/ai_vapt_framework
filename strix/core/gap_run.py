@@ -289,6 +289,26 @@ class GapRun:
         if pivot_executed and (not alternative_candidate or not pivot_result):
             raise GapRunError("a pivot requires an alternative_candidate and a pivot_result")
 
+        # A candidate cannot pivot to itself.  Treat an unlinked or already
+        # linked self-claim as an ordinary probe rather than allowing the
+        # fallback linker below to manufacture a self-referential decision.
+        prior_pivot_decision = next(
+            (
+                d
+                for d in reversed(self.decision_trace)
+                if d.get("type") == "pivot_decision"
+                and str(d.get("alternative_candidate")) == str(candidate_id)
+                and not d.get("executed")
+            ),
+            None,
+        )
+        if (
+            pivot_executed
+            and str(candidate_id) == str(alternative_candidate)
+            and prior_pivot_decision is None
+        ):
+            pivot_executed = False
+
         # Finding B06: verified execution must have a tool invocation ID; reject caller flag without tool ID
         if pivot_executed:
             if tool_invocation_id is _MISSING_TOOL_ID:
@@ -322,16 +342,7 @@ class GapRun:
             self.save()
             return entry
 
-        # Check if this probe executes an alternative chosen by a prior pivot decision
-        prior_pivot_decision = next(
-            (
-                d
-                for d in reversed(self.decision_trace)
-                if d.get("type") == "pivot_decision"
-                and str(d.get("alternative_candidate")) == str(candidate_id)
-            ),
-            None,
-        )
+        # Check if this probe executes an alternative chosen by a prior pivot decision.
         if prior_pivot_decision and not preparatory:
             if (
                 tool_invocation_id is _SENTINEL_TOOL_ID
@@ -398,6 +409,8 @@ class GapRun:
             raise GapRunError(f"pivot_result must be one of {list(_PIVOT_RESULTS)}, got {result!r}")
         if not alternative_candidate:
             raise GapRunError("record_pivot requires an alternative_candidate")
+        if str(candidate_id) == str(alternative_candidate):
+            raise GapRunError("record_pivot requires distinct source and alternative candidates")
 
         self.decision_trace.append(
             {

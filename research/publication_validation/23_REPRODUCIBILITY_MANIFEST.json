@@ -1,0 +1,343 @@
+{
+  "artifact_version": "2.0",
+  "dataset": {
+    "case_count": 48,
+    "path": "datasets/independent_evaluation_cases.jsonl"
+  },
+  "environment": {
+    "captured_utc": "2026-12-12T11:15:28+00:00",
+    "cpu_count": 12,
+    "docker_images": {
+      "bkimminich/juice-shop:latest": {
+        "available": true,
+        "inspect_output_sha256": "f2744114711ec56d116d4eb3888516f3dc0d342bda8cd3e435fa34e28cf73528"
+      },
+      "ghcr.io/usestrix/strix-sandbox:1.3.0": {
+        "available": true,
+        "inspect_output_sha256": "4e9efebefa4d02b69f2b234565b7691b8838d162fcb3c968b0c3896c0947cb3e"
+      }
+    },
+    "docker_info_available": true,
+    "docker_version": "Docker version 29.9.2, build a82e528",
+    "kernel": "6.18.33.2-microsoft-standard-WSL2",
+    "machine": "x86_64",
+    "memory_total_kib": 7981708,
+    "os": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+    "peak_rss_kib": 48832,
+    "python": "3.12.14",
+    "python_executable": "/home/vinit/AI_VAPT/ai_vapt_framework/.venv/bin/python",
+    "uv": "uv 0.12.19 (x86_64-unknown-linux-gnu)"
+  },
+  "files": [
+    {
+      "bytes": 2794,
+      "path": "00_MASTER_RESEARCH_FINDINGS.md",
+      "sha256": "92c9610c81ec3797fa9c31c0936871f357a2f5be3d1ee8f7726b53d1d4eb2e6e"
+    },
+    {
+      "bytes": 1518,
+      "path": "01_SOURCE_AND_VERSION_PROVENANCE.md",
+      "sha256": "55bf98989574e992b3739d52b22661ada59e7038bd15965aaad96050d10f3f69"
+    },
+    {
+      "bytes": 977,
+      "path": "02_MATHEMATICAL_FORMULATION.md",
+      "sha256": "e3093f80d2c2fdad901694f9dbf3f4be32d9d9857ed9cdfd93ffe035d70ccde6"
+    },
+    {
+      "bytes": 1729,
+      "path": "03_FORMAL_PROPERTIES_AND_PROOFS.md",
+      "sha256": "fab7cbf592e8f7170b2d371470ba4967e58e82b40dcdaba638db41222d517914"
+    },
+    {
+      "bytes": 714,
+      "path": "04_GAP1_SENSITIVITY_ANALYSIS.md",
+      "sha256": "8c6fdf6fb83779f5e1f9a7d1efe5abffa945e38a08f8c7c2ede784c9e94b6fc7"
+    },
+    {
+      "bytes": 615,
+      "path": "05_GAP2_STATE_MACHINE_VALIDATION.md",
+      "sha256": "3ee8195fdcac7790cb09301085cde4a7280cc3cdbf28663c0cb5245d371afa16"
+    },
+    {
+      "bytes": 624,
+      "path": "06_RESEARCH_CORRECTNESS_RESULTS.md",
+      "sha256": "de62b44708e9a97a6cbe0d714e2e0b6ed1da632dd211cdd41d92f4f624b27705"
+    },
+    {
+      "bytes": 808,
+      "path": "07_DATASET_METHODOLOGY.md",
+      "sha256": "f1b8f7cd6ffcd6a89febc3d8c01805d9c3b0b1f06cca310274822e1b3555edf0"
+    },
+    {
+      "bytes": 579,
+      "path": "08_CONTROLLED_COMPARATIVE_ANALYSIS.md",
+      "sha256": "5586b1da99200ff7262121638ac704c8307faef3c97ad88ef1c77d0736c89a48"
+    },
+    {
+      "bytes": 688,
+      "path": "09_UPSTREAM_STRIX_COMPARISON.md",
+      "sha256": "f9f66c5ac9259566ec9e050ce86dd176e34fd062840a2634a9664632cbc53435"
+    },
+    {
+      "bytes": 502,
+      "path": "10_EVIDENCE_ASSURANCE_RESULTS.md",
+      "sha256": "77022c8af22eb63767e66a050048c2a96394389d1b4e157afcd4acca4c5fd15e"
+    },
+    {
+      "bytes": 611,
+      "path": "11_OPERATIONAL_RELIABILITY_RESULTS.md",
+      "sha256": "1dd0559f61ddb2e2149057955f1d4895bf19b646acfffe92918c36c588747fc8"
+    },
+    {
+      "bytes": 616,
+      "path": "12_PERFORMANCE_AND_RESOURCE_ANALYSIS.md",
+      "sha256": "c4c12fbce3fd3d5f6856b848cad9467716b8e53afdbe26a39cb88176f3e2d97c"
+    },
+    {
+      "bytes": 750,
+      "path": "13_STATISTICAL_ANALYSIS.md",
+      "sha256": "e32b9cc75a76d4ad48823bb35e95b3b95057e9af22ea6168848994bf90fc8d68"
+    },
+    {
+      "bytes": 830,
+      "path": "14_LITERATURE_REVIEW_EVIDENCE.md",
+      "sha256": "659210ea7c70da4a1537ae85b7d723bb39006bd7d495656c53834e7b276533a7"
+    },
+    {
+      "bytes": 750,
+      "path": "15_RESEARCH_NOVELTY_AND_CONTRIBUTIONS.md",
+      "sha256": "14b558b4c9b00770da1753fdbe2bee39c4231913f4745e6c6d65bcfcb25253c8"
+    },
+    {
+      "bytes": 855,
+      "path": "16_LIMITATIONS_AND_THREATS_TO_VALIDITY.md",
+      "sha256": "4caeb9b2cd022c0117e79f49db32de7720c68bd2211cfff393da6d7a5a66d4f9"
+    },
+    {
+      "bytes": 713,
+      "path": "17_EXPERIMENTAL_REPRODUCIBILITY_GUIDE.md",
+      "sha256": "0c904242a438543298faaf69fb0dfec46f57b152353c2b256e5e77f684ae0f0b"
+    },
+    {
+      "bytes": 745,
+      "path": "18_RESEARCH_PAPER_REVISION_RECOMMENDATIONS.md",
+      "sha256": "0337f4005e91680e6ad9b1722c88e26090ca97b52ba28d556d251fb91bc5ddd0"
+    },
+    {
+      "bytes": 697,
+      "path": "19_FINAL_PUBLICATION_READINESS_ASSESSMENT.md",
+      "sha256": "d34259069041fced8c5c4757197d6e2f4c7a6e23db7e9520589bf9a7ab69f430"
+    },
+    {
+      "bytes": 808,
+      "path": "20_CLAIM_TO_EVIDENCE_MATRIX.csv",
+      "sha256": "6418932129733963d8cf762f89e08e66ba6b11ad587227cfe662520fdbeea039"
+    },
+    {
+      "bytes": 289,
+      "path": "21_COMPLETE_EXPERIMENT_RESULTS.csv",
+      "sha256": "fb7d720dfc9728a2555974b3d221ded325d7d35212366ce40f040286a9cfe4b4"
+    },
+    {
+      "bytes": 1516,
+      "path": "22_TEST_RESULTS.json",
+      "sha256": "6ace612987f6d294495dbdbc32c1ec784626e510c1eab15c16c80720a53e830b"
+    },
+    {
+      "bytes": 2851,
+      "path": "24_REFERENCES.bib",
+      "sha256": "186b3966fbe0036257340613ed4923d46e55eae0fcf50c9fae4f49ee591190de"
+    },
+    {
+      "bytes": 489,
+      "path": "25_EXPERIMENT_EXECUTION_LEDGER.csv",
+      "sha256": "90abb0c7805146aa2560dc9a8a14656eb748e8ab03d8f6fc3669020629e37c3f"
+    },
+    {
+      "bytes": 632,
+      "path": "26_PROVIDER_AND_MODEL_EVALUATION.json",
+      "sha256": "695c3925cb44d71c06034f169b4e36c0a7ff4703836bde0e2640f7d22bd0417f"
+    },
+    {
+      "bytes": 1902,
+      "path": "analysis/reproduce_metrics.py",
+      "sha256": "1e33ffa5c61ef29cc5a2ba4b42fe35f36c8e65204117254e051cff8abe23cb88"
+    },
+    {
+      "bytes": 330,
+      "path": "datasets/dataset_manifest.json",
+      "sha256": "426b37c8552a041424d7c80840cebc259b81b80cf17c5b5c2ab8463513b243ef"
+    },
+    {
+      "bytes": 46418,
+      "path": "datasets/gap1_sensitivity.csv",
+      "sha256": "a8297a38946bd840cb5edb9f085c95a10c87ef88efca09d71dd32fe65d02b9f6"
+    },
+    {
+      "bytes": 257,
+      "path": "datasets/gap2_state_results.csv",
+      "sha256": "21d9f39764bd24a70493e303725f0ff6fed6f0db9261f07f5c33a03b153d751b"
+    },
+    {
+      "bytes": 5955,
+      "path": "datasets/independent_evaluation_cases.csv",
+      "sha256": "052ac19d0f02c23ce75d641f242a96e8a8478b7da64712445fecc23368b7418f"
+    },
+    {
+      "bytes": 13605,
+      "path": "datasets/independent_evaluation_cases.jsonl",
+      "sha256": "9baf373a4de3d074bd6592cb57d9b291d4df987961766e56208afab78f6452f0"
+    },
+    {
+      "bytes": 2738,
+      "path": "figures/configuration_comparison.svg",
+      "sha256": "ab8791d754126d334a87563ded2e1e4806fb7c174692ea91809fa3f5e79c4da0"
+    },
+    {
+      "bytes": 1912,
+      "path": "figures/evidence_classification.svg",
+      "sha256": "f9cc0bcd8cfaee7abd3770dd7a836bab8d80e5e7397456d600cf141105f030cc"
+    },
+    {
+      "bytes": 8411,
+      "path": "figures/gap1_sensitivity.svg",
+      "sha256": "d0523f2839fe8ebbc0c5932d577e2ebbff2287762e59f0e030d9a266acd373dc"
+    },
+    {
+      "bytes": 2518,
+      "path": "figures/gap2_attempt_bound.svg",
+      "sha256": "5651a986867ea590408593e9a0fa9b5eaeb7178015ebddfa07ceeece39233bd4"
+    },
+    {
+      "bytes": 114,
+      "path": "raw_results/deterministic_timing.json",
+      "sha256": "85e8b0fccf1828f5a92439ff1d25311138439cecb70334acf128dc8483664553"
+    },
+    {
+      "bytes": 205,
+      "path": "raw_results/evidence_summary.json",
+      "sha256": "19029ca3bcdc06a61937bd360e4433391bc1dfe24f532755ea0efc109e79d9ab"
+    },
+    {
+      "bytes": 219,
+      "path": "raw_results/gap2_summary.json",
+      "sha256": "c7aebb8465f51a85e5f3472ff88f630d6be037074979dc4c51d234dd96aede43"
+    },
+    {
+      "bytes": 1031,
+      "path": "raw_results/historical_live_ledger.csv",
+      "sha256": "84af595f88dac67714da4fb513df38d348f05f9cd10312b9a79f261d70975fbf"
+    },
+    {
+      "bytes": 690,
+      "path": "raw_results/math_summary.json",
+      "sha256": "22183f8bb10ffcd7ea442be490aa8dbbfdae64f1952ed1eb89ee528c1afcc4da"
+    },
+    {
+      "bytes": 364,
+      "path": "raw_results/ranking_fixture.json",
+      "sha256": "054a01e445a1763d34a99e0bf0853f84d56c0de76469d830302c04c3d6e9a5ef"
+    },
+    {
+      "bytes": 271,
+      "path": "raw_results/report_summary.json",
+      "sha256": "b0f618beeb65750ffbfe6534d51ce32e2e0a8215242dd43062136cc53758318e"
+    },
+    {
+      "bytes": 460,
+      "path": "raw_results/reproduced_metrics.json",
+      "sha256": "a86c7579137425eac4543f8eb14682bb3edb2cf29bebb4161d25817572a28f17"
+    },
+    {
+      "bytes": 1054,
+      "path": "scripts/refresh_manifest.py",
+      "sha256": "efa42ddbf6b15452ddb3aad5aa60c2efa2129b3b376f96bbd90433cdec164241"
+    },
+    {
+      "bytes": 72422,
+      "path": "scripts/run_deterministic_validation.py",
+      "sha256": "132fc558bc68525845a62af169c4b7bfd60af94a07ded32ff3fde4c78b5f9982"
+    },
+    {
+      "bytes": 251,
+      "path": "tables/configuration_comparison.csv",
+      "sha256": "0db41e5d08dae8a3cb2899e0ee0e9cb083cda4574dd7f2653884af8a1c449704"
+    },
+    {
+      "bytes": 112,
+      "path": "tables/evidence_classification.csv",
+      "sha256": "6f60cd8f56c738d11266dfe8859588ebba9527e62153ce68339c0869751ad2d1"
+    },
+    {
+      "bytes": 150,
+      "path": "tables/gap1_boundary_conditions.csv",
+      "sha256": "5279daf128b819811d0b9b7a23d82bea67ff1b61649d81482c0aac233f20c4f8"
+    },
+    {
+      "bytes": 2950,
+      "path": "tables/literature_matrix.csv",
+      "sha256": "5c11be7f37db115d66123edc723e80025ede1b89b6c56db8c6ba58b750aeae83"
+    },
+    {
+      "bytes": 349,
+      "path": "tables/summary_metrics.csv",
+      "sha256": "266f167dac4beba3a9a588efe7e6b5bb22c38111092c1aadebe88e4ae94868b8"
+    },
+    {
+      "bytes": 8243,
+      "path": "tests/__pycache__/test_artifact_integrity.cpython-312-pytest-9.1.1.pyc",
+      "sha256": "d5979bbb1e86445a52d751e76562b239e02cf40859de0ac8036ad425d42b9dee"
+    },
+    {
+      "bytes": 1971,
+      "path": "tests/test_artifact_integrity.py",
+      "sha256": "e7d5b4b614a0687718bae6e6f866c8d07dce031d3dabec0bdcfb4840d4154ff1"
+    }
+  ],
+  "generated_utc": "2026-12-12T11:15:28+00:00",
+  "provider": {
+    "captured_utc": "2026-12-12T11:15:28+00:00",
+    "credential_provider_labels": [
+      "Groq",
+      "OpenRouter"
+    ],
+    "credentials_workbook_present": true,
+    "decision": "No live provider trial: deterministic campaign completed first, account quota/availability was not independently verified, and no paid inference was authorized.",
+    "keys_exported": false,
+    "keys_printed": false,
+    "model_selected": null,
+    "official_sources": [
+      "https://openrouter.ai/models?pricing=free",
+      "https://openrouter.ai/collections/free-models",
+      "https://console.groq.com/docs/rate-limits"
+    ],
+    "provider_requests_this_campaign": 0
+  },
+  "source": {
+    "base_release_commit": "6c677a8368ac518360980c91f5d0da7a3eb556e6",
+    "branch": "research/v1.7.1-validation",
+    "captured_utc": "2026-12-12T11:15:28+00:00",
+    "head_commit": "42c37c85f265eb2f7c969597a41e05110d2d98af",
+    "head_subject": "research: record clean 3017-passed regression verification in final evidence",
+    "historical_artifacts": [
+      "research/results/experiment_execution_ledger.csv",
+      "research/reports/PILOT_COMPARATIVE_ANALYSIS.md"
+    ],
+    "repository": "https://github.com/Vinit-Solanki16/ai_vapt_framework.git",
+    "research_corrections_in_this_artifact": [
+      "Explicit zero probability is preserved by GAP-1 scoring.",
+      "Non-finite score inputs fail closed.",
+      "Heuristic assessor no longer claims model provenance without a model invocation.",
+      "Unlinked self-pivot claims cannot create a counted pivot."
+    ],
+    "upstream_initial_commit": "74327a3571223c4f26c5ac31f2365a941a4dadd5",
+    "upstream_merge_base_with_head": "3fc1ab0f56d1054e0db1ae8d702ec27c9f67bdf3",
+    "upstream_merge_commit": "3fc1ab0f56d1054e0db1ae8d702ec27c9f67bdf3",
+    "upstream_parent_commit": "64456d46dfc552ebb4194b90b68c03ed42319de9",
+    "uv_lock_sha256": "0975735ff41af4b3ba9f543f24177983e53be9ebe6f7dbdaafdd4f77094b88a2",
+    "version_scope": "Version 1 web application VAPT only",
+    "working_tree_status": "M research/analysis/analyze_results.py\n M research/harness/run_research.py\n M research/tests/test_phase_b_gates.py\n M strix/core/gap_run.py\n M strix/core/runner.py\n M strix/core/triage/exploit_assessor.py\n M strix/core/triage/scoring.py\n M strix/report/state.py\n M tests/test_audit_remediation_b01_b06.py\n M tests/test_release_hardening.py\n?? research/AI_VAPT_COMPLETE_ACADEMIC_SUBMISSION.zip\n?? research/AI_VAPT_FINAL_TECHNICAL_EVIDENCE.zip\n?? research/RESEARCH_REVIEW_BUNDLE.zip\n?? research/publication_validation/"
+  },
+  "test_results_path": "22_TEST_RESULTS.json"
+}

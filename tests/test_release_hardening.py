@@ -90,8 +90,8 @@ def test_native_pivot_count_excludes_self_pivots_and_preparatory_probes(tmp_path
     assert run.pivot_count() == 1
 
 
-def test_same_call_pivot_execution_is_persisted_as_linked(tmp_path: Path) -> None:
-    """A fallback pivot decision must carry execution evidence immediately."""
+def test_unlinked_self_pivot_claim_is_not_materialized(tmp_path: Path) -> None:
+    """A self-referential fallback claim cannot create a synthetic pivot."""
     run = _gap(tmp_path)
     run.record_probe_outcome(
         "c2",
@@ -102,11 +102,8 @@ def test_same_call_pivot_execution_is_persisted_as_linked(tmp_path: Path) -> Non
         pivot_result="inconclusive",
     )
     decisions = [e for e in run.decision_trace if e.get("type") == "pivot_decision"]
-    assert len(decisions) == 1
-    assert decisions[0].get("executed") is True
-    assert decisions[0].get("execution_candidate") == "c2"
-    assert decisions[0].get("executed_at")
-    assert run.pivot_count() == 1
+    assert decisions == []
+    assert run.pivot_count() == 0
 
 
 def test_coverage_only_record_is_not_pivot_execution(tmp_path: Path) -> None:

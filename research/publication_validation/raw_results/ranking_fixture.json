@@ -1,0 +1,17 @@
+{
+  "exact_order_agreement": false,
+  "labels_are_independent": true,
+  "observed_order": [
+    "reference-high-value",
+    "reference-low-quality",
+    "reference-medium",
+    "reference-low-prob"
+  ],
+  "reference_order": [
+    "reference-high-value",
+    "reference-medium",
+    "reference-low-prob",
+    "reference-low-quality"
+  ],
+  "top1_agreement": true
+}

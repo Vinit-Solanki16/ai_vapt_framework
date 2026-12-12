@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="500" viewBox="0 0 900 500">
+<rect width="100%" height="100%" fill="white"/>
+<text x="450.0" y="30" text-anchor="middle" font-family="sans-serif" font-size="20" font-weight="bold">Deterministic configuration adapter</text>
+<line x1="80" y1="60" x2="80" y2="430" stroke="#111827"/>
+<line x1="80" y1="430" x2="870" y2="430" stroke="#111827"/>
+<line x1="80" y1="430.00" x2="870" y2="430.00" stroke="#e5e7eb"/>
+<text x="70" y="434.00" text-anchor="end" font-family="sans-serif" font-size="11">0.00</text>
+<line x1="80" y1="356.00" x2="870" y2="356.00" stroke="#e5e7eb"/>
+<text x="70" y="360.00" text-anchor="end" font-family="sans-serif" font-size="11">1.20</text>
+<line x1="80" y1="282.00" x2="870" y2="282.00" stroke="#e5e7eb"/>
+<text x="70" y="286.00" text-anchor="end" font-family="sans-serif" font-size="11">2.40</text>
+<line x1="80" y1="208.00" x2="870" y2="208.00" stroke="#e5e7eb"/>
+<text x="70" y="212.00" text-anchor="end" font-family="sans-serif" font-size="11">3.60</text>
+<line x1="80" y1="134.00" x2="870" y2="134.00" stroke="#e5e7eb"/>
+<text x="70" y="138.00" text-anchor="end" font-family="sans-serif" font-size="11">4.80</text>
+<line x1="80" y1="60.00" x2="870" y2="60.00" stroke="#e5e7eb"/>
+<text x="70" y="64.00" text-anchor="end" font-family="sans-serif" font-size="11">6.00</text>
+<text x="80.00" y="452" text-anchor="middle" font-family="sans-serif" font-size="10">A</text>
+<text x="343.33" y="452" text-anchor="middle" font-family="sans-serif" font-size="10">B</text>
+<text x="606.67" y="452" text-anchor="middle" font-family="sans-serif" font-size="10">C</text>
+<text x="870.00" y="452" text-anchor="middle" font-family="sans-serif" font-size="10">D</text>
+<polyline points="80.00,245.00 343.33,245.00 606.67,121.67 870.00,121.67" fill="none" stroke="#14532d" stroke-width="3"/>
+<circle cx="80.00" cy="245.00" r="3" fill="#14532d"/>
+<circle cx="343.33" cy="245.00" r="3" fill="#14532d"/>
+<circle cx="606.67" cy="121.67" r="3" fill="#14532d"/>
+<circle cx="870.00" cy="121.67" r="3" fill="#14532d"/>
+<line x1="100" y1="475" x2="122" y2="475" stroke="#14532d" stroke-width="3"/>
+<text x="128" y="479" font-family="sans-serif" font-size="12">attempts</text>
+<polyline points="80.00,368.33 343.33,368.33 606.67,306.67 870.00,306.67" fill="none" stroke="#1d4ed8" stroke-width="3"/>
+<circle cx="80.00" cy="368.33" r="3" fill="#1d4ed8"/>
+<circle cx="343.33" cy="368.33" r="3" fill="#1d4ed8"/>
+<circle cx="606.67" cy="306.67" r="3" fill="#1d4ed8"/>
+<circle cx="870.00" cy="306.67" r="3" fill="#1d4ed8"/>
+<line x1="270" y1="475" x2="292" y2="475" stroke="#1d4ed8" stroke-width="3"/>
+<text x="298" y="479" font-family="sans-serif" font-size="12">successes</text>
+</svg>

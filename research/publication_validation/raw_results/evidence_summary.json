@@ -1,0 +1,16 @@
+{
+  "confusion": {
+    "intact": {
+      "intact": 1
+    },
+    "missing": {
+      "missing": 1,
+      "none": 1
+    },
+    "modified": {
+      "modified": 1
+    }
+  },
+  "exact_matches": 3,
+  "rows": 4
+}
