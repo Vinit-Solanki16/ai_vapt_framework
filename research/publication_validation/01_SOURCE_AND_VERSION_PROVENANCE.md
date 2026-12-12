@@ -1,8 +1,8 @@
 # Source and version provenance
 
-Generated UTC: 2026-12-12T11:15:28+00:00.
+Generated UTC: 2026-12-12T11:17:43+00:00.
 
-Repository commit: `42c37c85f265eb2f7c969597a41e05110d2d98af`; branch: `research/v1.7.1-validation`. All live inference trials are explicitly classified as not run in this artifact.
+Repository commit: `2c7523960aa8fc6c42428f181928e42b89104011`; branch: `research/v1.7.1-validation`. All live inference trials are explicitly classified as not run in this artifact.
 
 - Base release: `6c677a8368ac518360980c91f5d0da7a3eb556e6`.
 - Upstream Strix merge: `3fc1ab0f56d1054e0db1ae8d702ec27c9f67bdf3`; upstream parent: `64456d46dfc552ebb4194b90b68c03ed42319de9`.
