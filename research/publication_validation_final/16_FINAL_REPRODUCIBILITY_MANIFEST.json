@@ -366,8 +366,8 @@
       "sha256": "910ab67d28e0f6070df29b036dc10c025e55ac1d69ac3544d8ec3adaa2f34212"
     }
   ],
-  "final_packaging_parent_commit": "to be recorded after the initial evidence commit",
-  "generated_utc": "2026-12-12T12:25:45.519285+00:00",
+  "final_packaging_parent_commit": "6935fe6",
+  "generated_utc": "2026-12-12T12:26:26.477734+00:00",
   "source": {
     "base_release": "6c677a8368ac518360980c91f5d0da7a3eb556e6",
     "correction_commits": [
@@ -376,7 +376,7 @@
       "01a2b8b",
       "e645aa7"
     ],
-    "current_packaging_source_commit": "e645aa7b6883098b15646539c2c43a77fa4173ed",
+    "current_packaging_source_commit": "6935fe6b0ff514a4a080dffa738bc4a76633cec8",
     "frozen_reproduction_commit": "2c7523960aa8fc6c42428f181928e42b89104011"
   },
   "validation": {
