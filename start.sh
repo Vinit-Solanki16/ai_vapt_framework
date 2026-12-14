@@ -99,6 +99,13 @@ if [ -f ".env" ]; then
     set +a
 fi
 
+# Initialize quota-safe free-tier fallback and resource-efficient defaults
+# without overriding explicit operator/.env selections.
+export STRIX_AUTO_FALLBACK="${STRIX_AUTO_FALLBACK:-1}"
+export STRIX_RESOURCE_EFFICIENT="${STRIX_RESOURCE_EFFICIENT:-auto}"
+export STRIX_LLM_MAX_CONCURRENT="${STRIX_LLM_MAX_CONCURRENT:-2}"
+export STRIX_MAX_CONCURRENT_LLM_CALLS="${STRIX_MAX_CONCURRENT_LLM_CALLS:-2}"
+
 # Determine host and port
 HOST="${HOST_ARG:-${STRIX_WEB_HOST:-127.0.0.1}}"
 PORT="${PORT_ARG:-${STRIX_WEB_PORT:-8000}}"

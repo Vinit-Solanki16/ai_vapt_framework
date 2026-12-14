@@ -164,53 +164,17 @@ async def list_requests(
     sort_order: SortOrder = "desc",
     scope_id: str | None = None,
 ) -> str:
-    """List captured HTTP requests from the Caido proxy with HTTPQL filtering.
+    """List captured Caido proxy requests with optional HTTPQL filter and cursor pagination.
 
-    Caido HTTPQL syntax (operators differ by field type):
-
-    - **Integer fields** (``resp.code``, ``req.port``, ``id``,
-      ``roundtrip``) — ``eq``, ``gt``, ``gte``, ``lt``, ``lte``, ``ne``.
-      Examples: ``resp.code.eq:200``, ``resp.code.gte:400``,
-      ``req.port.eq:443``.
-    - **Text/byte fields** (``req.method``, ``req.host``, ``req.path``,
-      ``req.query``, ``req.ext``, ``req.raw``) — ``regex``, ``cont``
-      (substring), ``eq``. Examples: ``req.method.eq:"POST"``,
-      ``req.path.cont:"/api/"``, ``req.host.regex:".*\\.example\\.com"``.
-    - **Date fields** (``req.created_at``) — ``gt``, ``lt`` with ISO
-      timestamps: ``req.created_at.gt:"2024-01-01T00:00:00Z"``.
-    - **Combine** with ``AND`` / ``OR``: ``req.method.eq:"POST" AND
-      resp.code.gte:400``.
-    - **Special**: ``source:intercept`` (only intercepted requests),
-      ``preset:"name"``.
-
-    For sitemap-style tree traversal use HTTPQL filters: drill into a
-    host with ``req.host.eq:"example.com"`` then narrow paths with
-    ``req.path.cont:"/api/"``.
-
-    Pagination is cursor-based. Pass the ``end_cursor`` from the
-    ``page_info`` of one call as ``after`` to the next.
-
-    Notes:
-
-    - HTTPQL has **no ``NOT`` operator**. Use the negated form of the
-      operator instead: ``ne``, ``ncont``, ``nlike``, ``nregex``
-      (e.g. ``req.path.ncont:"/static"`` to exclude static paths).
-    - String values **must be quoted**; integer values **must not**.
-      ``resp.code.eq:200`` is right; ``resp.code.eq:"200"`` is a parse
-      error. Same rule for ``cont`` / ``regex`` strings.
-    - A bare quoted string searches both ``req.raw`` and ``resp.raw``,
-      handy for sensitive-data sweeps:
-      ``"password" OR "secret" OR "api_key"``.
+    HTTPQL: int fields (``resp.code``, ``req.port``, ``id``, ``roundtrip``) use unquoted ``eq``/``gt``/``gte``/``lt``/``lte``/``ne``; text fields (``req.method``, ``req.host``, ``req.path``, ``req.query``, ``req.ext``, ``req.raw``) use quoted ``eq``/``cont``/``regex``/``ncont``/``nregex``; combine with ``AND``/``OR`` (no ``NOT``).
 
     Args:
-        httpql_filter: Caido HTTPQL query (optional).
-        first: Number of entries to return (default 50).
-        after: Cursor from a previous response's ``page_info.end_cursor``.
-        sort_by: One of ``timestamp`` / ``host`` / ``method`` / ``path``
-            / ``status_code`` / ``response_time`` / ``response_size``
-            / ``source``.
+        httpql_filter: Optional Caido HTTPQL query.
+        first: Max entries to return (default 50).
+        after: Cursor from previous ``page_info.end_cursor``.
+        sort_by: ``timestamp`` / ``host`` / ``method`` / ``path`` / ``status_code`` / ``response_time`` / ``response_size`` / ``source``.
         sort_order: ``asc`` or ``desc``.
-        scope_id: Restrict to a Caido scope (managed via ``scope_rules``).
+        scope_id: Restrict to a Caido ``scope_rules`` id.
     """
     client = await _ctx_client(ctx)
     if client is None:
@@ -580,42 +544,14 @@ async def scope_rules(
     scope_id: str | None = None,
     scope_name: str | None = None,
 ) -> str:
-    """CRUD on Caido scope rules (allow/deny patterns).
-
-    Scopes filter which traffic Caido tools see. Use them to focus on a
-    target, exclude noisy assets (CDNs, static files), or define a
-    bug-bounty allowlist.
-
-    Pattern semantics:
-
-    - Glob wildcards: ``*`` (any), ``?`` (single), ``[abc]`` (one of),
-      ``[a-z]`` (range), ``[^abc]`` (none of).
-    - **Empty allowlist = allow all domains.**
-    - **Denylist always overrides allowlist.**
-
-    Common denylist for noisy static assets:
-    ``["*.gif", "*.jpg", "*.png", "*.css", "*.js", "*.ico", "*.svg",
-    "*woff*", "*.ttf"]``.
-
-    Each scope has a unique id usable as ``scope_id`` in
-    ``list_requests``.
+    """Manage Caido proxy scope rules (glob allowlist/denylist patterns; denylist overrides allowlist).
 
     Args:
-        action:
-
-            - ``list`` — return all scopes.
-            - ``get`` — single scope by ``scope_id``.
-            - ``create`` — needs ``scope_name``, optionally
-              ``allowlist`` / ``denylist``.
-            - ``update`` — needs ``scope_id`` + ``scope_name``;
-              allowlist / denylist replace the previous values.
-            - ``delete`` — needs ``scope_id``.
-
-        allowlist: Domain patterns to include (e.g.
-            ``["*.example.com", "api.test.com"]``).
-        denylist: Patterns to exclude.
-        scope_id: Required for ``get`` / ``update`` / ``delete``.
-        scope_name: Required for ``create`` / ``update``.
+        action: ``list``, ``get`` (requires ``scope_id``), ``create`` (requires ``scope_name``), ``update`` (requires ``scope_id`` + ``scope_name``), or ``delete`` (requires ``scope_id``).
+        allowlist: Glob patterns to include (empty allows all).
+        denylist: Glob patterns to exclude (e.g. static assets).
+        scope_id: Target scope identifier.
+        scope_name: Name for created or updated scope.
     """
     client = await _ctx_client(ctx)
     if client is None:

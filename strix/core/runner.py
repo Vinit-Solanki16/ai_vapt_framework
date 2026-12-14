@@ -32,7 +32,7 @@ from strix.config.models import (
     supports_strict_tool_schemas,
     uses_chat_completions_tool_schema,
 )
-from strix.config.settings import DEFAULT_MAX_TURNS
+from strix.config.settings import DEFAULT_MAX_TURNS, is_resource_efficient_mode
 from strix.core.agents import AgentCoordinator, BudgetPolicy
 from strix.core.execution import (
     respawn_subagents,
@@ -55,6 +55,7 @@ from strix.core.inputs import (
 )
 from strix.core.paths import run_dir_for, runtime_state_dir
 from strix.core.sessions import open_agent_session
+from strix.llm.fallback_gateway import AllProvidersExhaustedError, get_fallback_gateway
 from strix.report.state import (
     ReportState,
     get_global_report_state,
@@ -192,6 +193,7 @@ def _compose_root_instructions_override(
     report_tool: str,
     coverage_tools: bool,
     replace_scan_prompt: bool = False,
+    resource_efficient: bool = False,
 ) -> str | None:
     if root_instructions_override is None:
         return None
@@ -211,6 +213,7 @@ def _compose_root_instructions_override(
         supports_images=supports_images,
         report_tool=report_tool,
         coverage_tools=coverage_tools,
+        resource_efficient=resource_efficient,
     )
     return (
         f"{base_instructions}\n\n"
@@ -922,6 +925,32 @@ async def run_strix_scan(
     ):
         configure_sdk_api_route(resolved_model, settings)
     logger.info("LLM model resolved: %s", resolved_model)
+
+    # Configure centralized quota-aware provider fallback gateway (shares state across all agents)
+    gateway = get_fallback_gateway()
+    import os as _os
+
+    is_pytest = bool(_os.environ.get("PYTEST_CURRENT_TEST"))
+    gateway.configure(
+        primary_provider=_os.environ.get("STRIX_LLM_PROVIDER", ""),
+        primary_model=resolved_model,
+        primary_api_key=getattr(settings.llm, "api_key", None),
+        load_xlsx=not is_pytest,
+        verify_metadata=not is_pytest,
+    )
+    if gateway.enabled:
+        initial_route = gateway.resolve_route()
+        if initial_route is not None and (
+            gateway.free_only_mode or initial_route.provider == gateway._primary_provider
+        ):
+            resolved_model = initial_route.model
+            logger.info(
+                "Fallback gateway active: initial route %s [%s] (credentials=%d, free_only=%s)",
+                resolved_model,
+                initial_route.provider,
+                gateway.get_status_snapshot().get("credentials_loaded", 0),
+                gateway.free_only_mode,
+            )
     from strix.llm.context_budget import resolve_and_record_model_context
 
     dyn_ctx = resolve_and_record_model_context(resolved_model, settings=settings)
@@ -1229,6 +1258,12 @@ async def run_strix_scan(
             )
             cand_block = "\n".join(cand_lines)
 
+        resource_efficient = is_resource_efficient_mode(
+            settings=settings,
+            scan_mode=scan_mode,
+            free_only=get_fallback_gateway().free_only_mode,
+        )
+
         root_context = _merge_root_prompt_context(scope_context, extra_system_prompt_context)
         effective_override = root_instructions_override
         if cand_block:
@@ -1251,6 +1286,7 @@ async def run_strix_scan(
             report_tool=report_tool.name,
             coverage_tools=coverage_tools,
             replace_scan_prompt=replace_root_scan_prompt,
+            resource_efficient=resource_efficient,
         )
 
         root_agent = build_strix_agent(
@@ -1270,6 +1306,9 @@ async def run_strix_scan(
             finish_tool=root_finish_tool,
             report_tool=report_tool,
             coverage_tools=coverage_tools,
+            include_mcp_tools=bool(mcp_requests),
+            include_dependency_tool=is_whitebox,
+            resource_efficient=resource_efficient,
         )
 
         if not is_resume:
@@ -1293,6 +1332,9 @@ async def run_strix_scan(
             supports_images=supports_images,
             report_tool=report_tool,
             coverage_tools=coverage_tools,
+            include_mcp_tools=bool(mcp_requests),
+            include_dependency_tool=is_whitebox,
+            resource_efficient=resource_efficient,
         )
 
         async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
@@ -1486,15 +1528,18 @@ async def run_strix_scan(
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "stopped")
         report_state = get_global_report_state()
-        if report_state is not None:
-            report_state.save_run_data(mark_complete=True)
+        if report_state is not None and not (
+            report_state.run_record.get("status") == "completed"
+            and report_state.can_mark_complete()
+        ):
+            report_state.save_run_data(status="paused_execution_limit")
         return None
-    except RateLimitError as exc:
+    except (RateLimitError, AllProvidersExhaustedError) as exc:
         logger.warning(
-            "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
-            "Resume with 'strix --resume %s' once the limit clears.",
+            "Scan %s stopped: persistent rate limit / quota exhaustion across providers (%s). "
+            "Resume with 'strix --resume %s' once quota clears.",
             scan_id,
-            exc,
+            gateway.redact_secrets(str(exc)),
             scan_id,
         )
         _note_exit_reason("rate_limited")
@@ -1503,19 +1548,35 @@ async def run_strix_scan(
                 await coordinator.set_status(root_id, "stopped")
         report_state = get_global_report_state()
         if report_state is not None and report_state.run_record.get("status") != "completed":
-            report_state.save_run_data(status="failed")
+            report_state.run_record["provider_error"] = gateway.redact_secrets(str(exc))
+            report_state.run_record["provider_gateway"] = gateway.get_status_snapshot()
+            report_state.save_run_data(status="provider_blocked")
         return None
     except (asyncio.CancelledError, KeyboardInterrupt):
         logger.info("Scan %s interrupted by the user", scan_id)
+        _note_exit_reason("interrupted")
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "running")
+        report_state = get_global_report_state()
+        if report_state is not None and not (
+            report_state.run_record.get("status") == "completed"
+            and report_state.can_mark_complete()
+        ):
+            report_state.save_run_data(status="interrupted")
         raise
     except BaseException:
         logger.exception("Strix scan %s failed", scan_id)
+        _note_exit_reason("error")
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "failed")
+        report_state = get_global_report_state()
+        if report_state is not None and not (
+            report_state.run_record.get("status") == "completed"
+            and report_state.can_mark_complete()
+        ):
+            report_state.save_run_data(status="failed")
         raise
     finally:
         configure_spill_writer(None)
@@ -1524,6 +1585,11 @@ async def run_strix_scan(
                 gap_run.save()
             current_rs = get_global_report_state()
             if current_rs is not None:
+                if gateway.enabled:
+                    current_rs.run_record["provider_switches"] = gateway.get_switches()
+                    snap = gateway.get_status_snapshot()
+                    current_rs.run_record["provider_gateway"] = snap
+                    current_rs.run_record["fallback_stats"] = snap
                 current_rs.save_run_data()
         # Settle descendants before closing sessions: on a clean finish a child
         # can still be mid-turn, and closing its session underneath it crashes it.
@@ -1542,4 +1608,5 @@ async def run_strix_scan(
             logger.info("Tearing down sandbox session for scan %s", scan_id)
             await session_manager.cleanup(scan_id)
         logger.info("Strix scan %s done", scan_id)
+        gateway.reset_for_test()
         teardown_logging()

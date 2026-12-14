@@ -553,6 +553,10 @@ def _result_properties(
         "fix_verification",
         "verification_state",
         "verified",
+        "verification_rationale",
+        "original_evidence_hash",
+        "sanitized_export_hash",
+        "cvss_score",
     ):
         value = report.get(key)
         if value not in (None, ""):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import inspect
 import json
 import logging
@@ -81,6 +82,58 @@ def _retry_statusless_provider_errors(context: RetryPolicyContext) -> bool:
     if codex.is_content_guardrail_error(context.error):
         return False
     return normalized.status_code is None
+
+
+def _is_permanent_or_nonrecoverable_sdk_error(error: BaseException | None) -> bool:
+    """Block SDK retries for permanent quota, overflow, org-restriction, or guardrail errors."""
+    if error is None:
+        return False
+    from strix.llm.compaction import is_context_overflow
+
+    if codex.is_content_guardrail_error(error) or is_context_overflow(error):
+        return True
+    msg = str(error).lower()
+    return any(
+        marker in msg
+        for marker in (
+            "free-models-per-day",
+            "openrouter_free_tier_daily",
+            "daily reset",
+            "daily limit",
+            "insufficient_quota",
+            "exceeded your current quota",
+            "organization_restricted",
+            "organization has been restricted",
+            "model_decommissioned",
+            "model_not_found",
+        )
+    )
+
+
+def _sdk_retry_policy_gate(inner_policy: Any) -> Any:
+    """Wrap an SDK retry policy to suppress non-recoverable and gateway-handled retries."""
+
+    async def _policy(context: RetryPolicyContext) -> Any:
+        if _is_permanent_or_nonrecoverable_sdk_error(context.error):
+            return False
+        from strix.llm.fallback_gateway import get_fallback_gateway
+
+        if get_fallback_gateway().enabled and context.normalized.status_code in (
+            400,
+            401,
+            403,
+            404,
+            413,
+            422,
+            429,
+        ):
+            return False
+        decision = inner_policy(context)
+        if inspect.isawaitable(decision):
+            return await decision
+        return decision
+
+    return _policy
 
 
 class _CodexResponsesModel(OpenAIResponsesModel):
@@ -560,6 +613,35 @@ class _CredentialedLitellmProvider(ModelProvider):
         )
 
 
+def _is_native_cloud_model(model_name: str | None) -> bool:
+    name = (model_name or "").strip().lower()
+    return name.startswith(("openrouter/", "groq/", "gemini/", "google/", "anthropic/"))
+
+
+def _canonical_cloud_base_url(model_name: str | None) -> str | None:
+    name = (model_name or "").strip().lower()
+    if name.startswith("openrouter/"):
+        return "https://openrouter.ai/api/v1"
+    return None
+
+
+def _is_foreign_api_base(model_name: str | None, api_base: str | None) -> bool:
+    """Return True if ``api_base`` is a custom/tunnel URL unrelated to a native cloud provider."""
+    if not api_base or not _is_native_cloud_model(model_name):
+        return False
+    low_base = api_base.strip().lower()
+    low_model = (model_name or "").strip().lower()
+    if low_model.startswith("openrouter/"):
+        return "openrouter.ai" not in low_base
+    if low_model.startswith("groq/"):
+        return "groq.com" not in low_base
+    if low_model.startswith(("gemini/", "google/")):
+        return "googleapis.com" not in low_base and "aiplatform.googleapis.com" not in low_base
+    if low_model.startswith("anthropic/"):
+        return "anthropic.com" not in low_base
+    return False
+
+
 class StrixProvider(MultiProvider):
     """Route any non-OpenAI prefix through LiteLLM with the prefix preserved,
     so users type ``deepseek/deepseek-chat`` rather than
@@ -611,6 +693,24 @@ class StrixProvider(MultiProvider):
         return self._get_fallback_provider("litellm"), original_model_name
 
     def get_model(self, model_name: str | None) -> Model:
+        from strix.llm.fallback_gateway import get_fallback_gateway
+
+        gateway = get_fallback_gateway()
+        if (
+            gateway.enabled
+            and not codex.subscription_model(model_name)
+            and not (self._override_api_key or self._override_base_url)
+        ):
+            return _GatewayModel(self, model_name)
+        return self._build_single_model(model_name)
+
+    def _build_single_model(
+        self,
+        model_name: str | None,
+        *,
+        override_api_key: str | None = None,
+        override_base_url: str | None = None,
+    ) -> Model:
         llm = load_settings().llm
         slug = codex.subscription_model(model_name)
         # The settings use 0 for no bound.
@@ -632,8 +732,24 @@ class StrixProvider(MultiProvider):
                 base_url=None,
             )
         else:
-            model = super().get_model(model_name)
+            effective_base = override_base_url or _canonical_cloud_base_url(model_name)
+            if override_api_key or effective_base:
+                # Ensure native cloud routes do not inherit stale global LiteLLM/OpenAI base URLs.
+                if _is_native_cloud_model(model_name) and not override_base_url:
+                    _configure_litellm_default("api_base", None)
+                    os.environ.pop("LLM_API_BASE", None)
+                    if not (model_name or "").strip().lower().startswith("openrouter/"):
+                        os.environ.pop("OPENAI_BASE_URL", None)
+                provider = StrixProvider(api_key=override_api_key, base_url=effective_base)
+                model = MultiProvider.get_model(provider, model_name)
+            else:
+                model = super().get_model(model_name)
             resolved_name = model_name or llm.model or "unknown"
+            safe_logged_base = (
+                effective_base
+                or self._override_base_url
+                or (None if _is_foreign_api_base(resolved_name, llm.api_base) else llm.api_base)
+            )
             if _routes_via_litellm(model):
                 # LiteLLM's callbacks log every reply; only a cancelled attempt
                 # (stream idle timeout, abandoned turn) escapes them.
@@ -641,7 +757,7 @@ class StrixProvider(MultiProvider):
                     model,
                     model_name=resolved_name,
                     provider=_litellm_provider(resolved_name),
-                    base_url=self._override_base_url or llm.api_base,
+                    base_url=safe_logged_base,
                     route="litellm",
                     abandoned_only=True,
                 )
@@ -650,7 +766,7 @@ class StrixProvider(MultiProvider):
                     model,
                     model_name=resolved_name,
                     provider="openai",
-                    base_url=self._override_base_url or llm.api_base,
+                    base_url=safe_logged_base,
                 )
             if llm.disable_streaming:
                 model = _NonStreamingModel(model)
@@ -665,6 +781,348 @@ class StrixProvider(MultiProvider):
             first_event_timeout=first_event_timeout,
             total_timeout=total_timeout,
         )
+
+
+class _GatewayModel(Model):
+    """Inference-boundary gateway wrapper that routes each turn to a healthy provider."""
+
+    _MAX_FALLBACK_HOPS = 8
+
+    def __init__(self, provider: StrixProvider, default_model_name: str | None) -> None:
+        self._provider = provider
+        self._default_model_name = default_model_name
+        self._models_cache: dict[tuple[str, str | None, str | None], Model] = {}
+
+    async def close(self) -> None:
+        for mdl in self._models_cache.values():
+            with contextlib.suppress(Exception):
+                await mdl.close()
+        self._models_cache.clear()
+
+    def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None:
+        return None
+
+    def _get_inner(self, model_name: str, api_key: str | None, api_base: str | None) -> Model:
+        key = (model_name, api_key, api_base)
+        cached = self._models_cache.get(key)
+        if cached is not None:
+            return cached
+        built = self._provider._build_single_model(
+            model_name, override_api_key=api_key, override_base_url=api_base
+        )
+        self._models_cache[key] = built
+        return built
+
+    def _adapt_settings(
+        self, model_settings: ModelSettings, route_provider: str, route_model: str
+    ) -> ModelSettings:
+        headers = dict(model_settings.extra_headers or {})
+        if route_provider != "openrouter":
+            for hk in OPENROUTER_ATTRIBUTION_HEADERS:
+                headers.pop(hk, None)
+        else:
+            headers.update(OPENROUTER_ATTRIBUTION_HEADERS)
+
+        extra_args = dict(model_settings.extra_args or {})
+        if not is_claude_model(route_model):
+            extra_args.pop("cache_control_injection_points", None)
+
+        extra_body = (
+            dict(model_settings.extra_body) if isinstance(model_settings.extra_body, dict) else {}
+        )
+        if route_provider in ("openrouter", "groq", "google") and "options" in extra_body:
+            extra_body.pop("options", None)
+
+        updates: dict[str, Any] = {
+            "retry": GATEWAY_MODEL_RETRY,
+            "extra_headers": headers or None,
+            "extra_args": extra_args or None,
+            "extra_body": extra_body or None,
+        }
+        if not model_supports_reasoning(route_model) and model_settings.reasoning is not None:
+            updates["reasoning"] = None
+        elif model_supports_reasoning(route_model):
+            cur_effort = getattr(model_settings.reasoning, "effort", None)
+            preserve_high = bool(
+                extra_body.get("preserve_reasoning")
+                or os.environ.get("STRIX_LOCK_REASONING_EFFORT", "").strip().lower()
+                in ("1", "true", "yes")
+            )
+            if cur_effort is None or (not preserve_high and cur_effort in ("medium", "high")):
+                updates["reasoning"] = Reasoning(effort="low")
+        return dataclasses.replace(model_settings, **updates)
+
+    def _adapt_input(self, model_input: str | list[TResponseInputItem], route_model: str) -> Any:
+        if model_supports_images(route_model) or isinstance(model_input, str):
+            return model_input
+        from strix.core.sessions import scrub_images_from_items
+
+        return scrub_images_from_items(
+            list(model_input),
+            text="[error: this model cannot view images; use `snapshot -i` instead]",
+        )
+
+    async def _resolve_or_wait_route(
+        self, gateway: Any, agent_id: str | None, envelope: Any = None
+    ) -> tuple[Any, str | None]:
+        from strix.llm.fallback_gateway import AllProvidersExhaustedError, max_cooldown_wait_seconds
+
+        route, res_id = gateway.resolve_route_with_reservation(agent_id=agent_id, envelope=envelope)
+        if route is not None:
+            return route, res_id
+        wait_s, reasons = gateway.earliest_recovery_wait(envelope=envelope)
+        max_wait = max_cooldown_wait_seconds()
+        if wait_s is not None and wait_s <= max_wait:
+            await asyncio.sleep(min(wait_s + 0.5, max_wait))
+            route, res_id = gateway.resolve_route_with_reservation(
+                agent_id=agent_id, envelope=envelope
+            )
+            if route is not None:
+                return route, res_id
+        detail = "; ".join(reasons[:4]) if reasons else "no compatible free provider has capacity"
+        raise AllProvidersExhaustedError(
+            f"All compatible AI providers are exhausted or lack capacity for this request ({detail}). "
+            "Assessment state has been preserved; resume once quota resets.",
+            reasons=reasons,
+        )
+
+    async def get_response(
+        self,
+        system_instructions: str | None,
+        input: str | list[TResponseInputItem],  # noqa: A002
+        model_settings: ModelSettings,
+        tools: list[Tool],
+        output_schema: AgentOutputSchemaBase | None,
+        handoffs: list[Handoff],
+        tracing: ModelTracing,
+        *,
+        previous_response_id: str | None,
+        conversation_id: str | None,
+        prompt: ResponsePromptParam | None,
+    ) -> ModelResponse:
+        from strix.llm.fallback_gateway import estimate_request_envelope, get_fallback_gateway
+
+        gateway = get_fallback_gateway()
+        agent_id = request_log.current_call_context().agent_id
+        sem = await gateway.acquire_concurrency_slot()
+        transient_retries = 0
+        for _hop in range(self._MAX_FALLBACK_HOPS):
+            envelope = estimate_request_envelope(
+                model=self._default_model_name,
+                system_instructions=system_instructions,
+                input_items=input,
+                tools=tools,
+                output_schema=output_schema,
+                model_settings=model_settings,
+            )
+            route, res_id = await self._resolve_or_wait_route(gateway, agent_id, envelope)
+            inner = self._get_inner(route.model, route.api_key, route.api_base)
+            adapted_settings = self._adapt_settings(model_settings, route.provider, route.model)
+            adapted_input = self._adapt_input(input, route.model)
+            committed = False
+            actual_in: int | None = None
+            actual_out: int | None = None
+            try:
+                if sem is not None:
+                    async with sem:
+                        resp = await inner.get_response(
+                            system_instructions,
+                            adapted_input,
+                            adapted_settings,
+                            tools,
+                            output_schema,
+                            handoffs,
+                            tracing,
+                            previous_response_id=previous_response_id,
+                            conversation_id=conversation_id,
+                            prompt=prompt,
+                        )
+                else:
+                    resp = await inner.get_response(
+                        system_instructions,
+                        adapted_input,
+                        adapted_settings,
+                        tools,
+                        output_schema,
+                        handoffs,
+                        tracing,
+                        previous_response_id=previous_response_id,
+                        conversation_id=conversation_id,
+                        prompt=prompt,
+                    )
+                committed = True
+                usage = getattr(resp, "usage", None)
+                if usage is not None:
+                    actual_in = getattr(usage, "input_tokens", None)
+                    actual_out = getattr(usage, "output_tokens", None)
+                gateway.record_success(route.provider, route.scope_group, route.model)
+                return resp
+            except Exception as exc:
+                classified = gateway.record_failure(
+                    provider=route.provider,
+                    scope_group=route.scope_group,
+                    cred_id=route.cred_id,
+                    model=route.model,
+                    exc=exc,
+                    agent_id=agent_id,
+                    envelope=envelope,
+                )
+                if classified.category in (
+                    "safety_refusal",
+                    "context_overflow",
+                    "client_error_non_retryable",
+                ):
+                    raise
+                if classified.triggers_fallback:
+                    if classified.retryable_same_model:
+                        transient_retries += 1
+                        if transient_retries > 2:
+                            raise
+                        await asyncio.sleep(1.5 * transient_retries)
+                    continue
+                raise
+            finally:
+                gateway.release_reservation(
+                    res_id,
+                    committed=committed,
+                    actual_input_tokens=actual_in,
+                    actual_output_tokens=actual_out,
+                )
+        return await self._get_inner(
+            self._default_model_name or "openrouter/nvidia/nemotron-3.5-super-vl:free",
+            None,
+            None,
+        ).get_response(
+            system_instructions,
+            input,
+            model_settings,
+            tools,
+            output_schema,
+            handoffs,
+            tracing,
+            previous_response_id=previous_response_id,
+            conversation_id=conversation_id,
+            prompt=prompt,
+        )
+
+    async def stream_response(
+        self,
+        system_instructions: str | None,
+        input: str | list[TResponseInputItem],  # noqa: A002
+        model_settings: ModelSettings,
+        tools: list[Tool],
+        output_schema: AgentOutputSchemaBase | None,
+        handoffs: list[Handoff],
+        tracing: ModelTracing,
+        *,
+        previous_response_id: str | None,
+        conversation_id: str | None,
+        prompt: ResponsePromptParam | None,
+    ) -> AsyncIterator[TResponseStreamEvent]:
+        from strix.llm.fallback_gateway import estimate_request_envelope, get_fallback_gateway
+
+        gateway = get_fallback_gateway()
+        agent_id = request_log.current_call_context().agent_id
+        sem = await gateway.acquire_concurrency_slot()
+        transient_retries = 0
+        for _hop in range(self._MAX_FALLBACK_HOPS):
+            envelope = estimate_request_envelope(
+                model=self._default_model_name,
+                system_instructions=system_instructions,
+                input_items=input,
+                tools=tools,
+                output_schema=output_schema,
+                model_settings=model_settings,
+            )
+            route, res_id = await self._resolve_or_wait_route(gateway, agent_id, envelope)
+            inner = self._get_inner(route.model, route.api_key, route.api_base)
+            adapted_settings = self._adapt_settings(model_settings, route.provider, route.model)
+            adapted_input = self._adapt_input(input, route.model)
+            emitted_any = False
+            committed = False
+            actual_in: int | None = None
+            actual_out: int | None = None
+            try:
+                if sem is not None:
+                    async with sem:
+                        stream = inner.stream_response(
+                            system_instructions,
+                            adapted_input,
+                            adapted_settings,
+                            tools,
+                            output_schema,
+                            handoffs,
+                            tracing,
+                            previous_response_id=previous_response_id,
+                            conversation_id=conversation_id,
+                            prompt=prompt,
+                        )
+                        async for event in stream:
+                            emitted_any = True
+                            resp_obj = getattr(event, "response", None)
+                            u = getattr(resp_obj, "usage", None) if resp_obj is not None else None
+                            if u is not None:
+                                actual_in = getattr(u, "input_tokens", actual_in)
+                                actual_out = getattr(u, "output_tokens", actual_out)
+                            yield event
+                else:
+                    stream = inner.stream_response(
+                        system_instructions,
+                        adapted_input,
+                        adapted_settings,
+                        tools,
+                        output_schema,
+                        handoffs,
+                        tracing,
+                        previous_response_id=previous_response_id,
+                        conversation_id=conversation_id,
+                        prompt=prompt,
+                    )
+                    async for event in stream:
+                        emitted_any = True
+                        resp_obj = getattr(event, "response", None)
+                        u = getattr(resp_obj, "usage", None) if resp_obj is not None else None
+                        if u is not None:
+                            actual_in = getattr(u, "input_tokens", actual_in)
+                            actual_out = getattr(u, "output_tokens", actual_out)
+                        yield event
+                committed = True
+                gateway.record_success(route.provider, route.scope_group, route.model)
+                return
+            except Exception as exc:
+                classified = gateway.record_failure(
+                    provider=route.provider,
+                    scope_group=route.scope_group,
+                    cred_id=route.cred_id,
+                    model=route.model,
+                    exc=exc,
+                    agent_id=agent_id,
+                    envelope=envelope,
+                )
+                if emitted_any:
+                    raise
+                if classified.category in (
+                    "safety_refusal",
+                    "context_overflow",
+                    "client_error_non_retryable",
+                ):
+                    raise
+                if classified.triggers_fallback:
+                    if classified.retryable_same_model:
+                        transient_retries += 1
+                        if transient_retries > 2:
+                            raise
+                        await asyncio.sleep(1.5 * transient_retries)
+                    continue
+                raise
+            finally:
+                gateway.release_reservation(
+                    res_id,
+                    committed=committed,
+                    actual_input_tokens=actual_in,
+                    actual_output_tokens=actual_out,
+                )
+        raise RuntimeError("Fallback gateway exceeded maximum route hops without response")
 
 
 def _routes_via_litellm(model: Model) -> bool:
@@ -692,11 +1150,29 @@ DEFAULT_MODEL_RETRY = ModelRetrySettings(
         multiplier=2.0,
         jitter=False,
     ),
-    policy=retry_policies.any(
-        retry_policies.provider_suggested(),
-        retry_policies.network_error(),
-        retry_policies.http_status((429, 500, 502, 503, 504)),
-        _retry_statusless_provider_errors,
+    policy=_sdk_retry_policy_gate(
+        retry_policies.any(
+            retry_policies.provider_suggested(),
+            retry_policies.network_error(),
+            retry_policies.http_status((429, 500, 502, 503, 504)),
+            _retry_statusless_provider_errors,
+        )
+    ),
+)
+
+GATEWAY_MODEL_RETRY = ModelRetrySettings(
+    max_retries=1,
+    backoff=ModelRetryBackoffSettings(
+        initial_delay=1.0,
+        max_delay=10.0,
+        multiplier=2.0,
+        jitter=False,
+    ),
+    policy=_sdk_retry_policy_gate(
+        retry_policies.any(
+            retry_policies.network_error(),
+            retry_policies.http_status((500, 502, 503, 504)),
+        )
     ),
 )
 
@@ -708,8 +1184,7 @@ def configure_sdk_model_defaults(settings: Settings) -> None:
     from strix.report.state import record_llm_request
 
     request_log.install()
-    if settings.telemetry.run_record_timings:
-        request_log.register_sink(record_llm_request)
+    request_log.register_sink(record_llm_request)
     if codex.subscription_model(llm.model):
         return
     _configure_litellm_compatibility()
@@ -718,9 +1193,16 @@ def configure_sdk_model_defaults(settings: Settings) -> None:
         set_default_openai_key(llm.api_key, use_for_tracing=False)
         _configure_litellm_default("api_key", llm.api_key)
         _mirror_api_key_to_provider_env(llm.model, llm.api_key)
-    if llm.api_base:
+    if llm.api_base and not _is_foreign_api_base(llm.model, llm.api_base):
         os.environ["OPENAI_BASE_URL"] = llm.api_base
         _configure_litellm_default("api_base", llm.api_base)
+    elif _is_native_cloud_model(llm.model):
+        _configure_litellm_default("api_base", None)
+        if _is_foreign_api_base(llm.model, llm.api_base) or _is_foreign_api_base(
+            llm.model, os.environ.get("OPENAI_BASE_URL")
+        ):
+            os.environ.pop("OPENAI_BASE_URL", None)
+            os.environ.pop("LLM_API_BASE", None)
     configure_sdk_api_route(llm.model or "", settings)
     _configure_extra_headers(llm)
 
@@ -966,7 +1448,7 @@ def _register_litellm_cost_callback() -> None:
         bucket.append(litellm_cost_callback)
 
 
-def _configure_litellm_default(name: str, value: str) -> None:
+def _configure_litellm_default(name: str, value: str | None) -> None:
     """Set LiteLLM's module-level defaults without adding a provider wrapper."""
     import litellm
 
@@ -987,21 +1469,34 @@ def supports_strict_tool_schemas(model_name: str) -> bool:
     """Return whether the route accepts strict tool schemas for Strix's toolset.
 
     Claude caps a request at 20 strict tools and 16 union-typed parameters
-    across all strict schemas. Strix ships ~30 tools and the strict dialect
-    turns every optional parameter into a nullable union, so both caps are
-    exceeded and the request is rejected outright.
+    across all strict schemas. Free-tier Groq/Gemini/OpenRouter adapters also
+    reject OpenAI-strict nullable union schemas on complex tools, so disable
+    strict mode on those routes while preserving function schemas.
     """
     name = model_name.strip().lower()
-    return not any(marker in name for marker in _ANTHROPIC_MODEL_MARKERS)
+    if any(marker in name for marker in _ANTHROPIC_MODEL_MARKERS):
+        return False
+    return not name.startswith(("groq/", "gemini/", "google/", "openrouter/"))
 
 
 def model_supports_reasoning(model_name: str) -> bool:
+    name = (model_name or "").strip().lower()
+    if name.startswith("groq/"):
+        return "gpt-oss" in name
     entry = _catalog_entry(model_name)
     return bool(entry and entry.get("supports_reasoning"))
 
 
 def model_supports_images(model_name: str) -> bool:
-    """Return whether the model accepts image input. Assume yes until proven otherwise."""
+    """Return whether the model accepts image input."""
+    name = (model_name or "").strip().lower()
+    if name.startswith("groq/"):
+        return any(tag in name for tag in ("vision", "llama-4", "-vl"))
+    if name.startswith("openrouter/"):
+        if any(tag in name for tag in ("-vl", "gemma-4", "muse-ember")):
+            return True
+        if ":free" in name:
+            return False
     entry = _catalog_entry(model_name)
     return entry is None or bool(entry.get("supports_vision"))
 

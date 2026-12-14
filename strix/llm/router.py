@@ -131,15 +131,32 @@ def resolve_model_kwargs(
             out["api_base"] = openai_base
         return out
 
-    if prov == "google":
-        target_model = raw_model or "gemini-2.0-flash"
-        if not target_model.startswith("gemini/") and not target_model.startswith("google/"):
+    if prov in ("google", "gemini"):
+        target_model = raw_model or "gemini-flash-latest"
+        if target_model.startswith("google/"):
+            target_model = f"gemini/{target_model.removeprefix('google/')}"
+        elif not target_model.startswith("gemini/"):
             target_model = f"gemini/{target_model}"
         resolved_key = (
             api_key
             or get_runtime_credential("google")
             or os.environ.get("GEMINI_API_KEY")
             or os.environ.get("GOOGLE_API_KEY")
+            or os.environ.get("LLM_API_KEY")
+        )
+        return {
+            "model": target_model,
+            "api_key": resolved_key,
+        }
+
+    if prov == "groq":
+        target_model = raw_model or "openai/gpt-oss-120b"
+        if not target_model.startswith("groq/"):
+            target_model = f"groq/{target_model}"
+        resolved_key = (
+            api_key
+            or get_runtime_credential("groq")
+            or os.environ.get("GROQ_API_KEY")
             or os.environ.get("LLM_API_KEY")
         )
         return {

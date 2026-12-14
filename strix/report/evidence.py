@@ -37,6 +37,16 @@ def is_legacy_synthetic_hash(finding_id: str, title: str, hash_val: str | None) 
 
 
 _JWT_PATTERN = re.compile(r"(eyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.)([a-zA-Z0-9_-]{10,})")
+_BEARER_PATTERN = re.compile(r"(?i)(Authorization\s*:\s*Bearer\s+)([^\s\r\n\"'<>]+)")
+_COOKIE_HDR_PATTERN = re.compile(
+    r"(?im)((?:^|\s)(?:Set-Cookie|Cookie)\s*:\s*[^=\r\n;]+=)([^\r\n;\s]+)"
+)
+_SESSION_KV_PATTERN = re.compile(
+    r"(?i)\b(PHPSESSID|JSESSIONID|connect\.sid|session_id|sessionid|sid|access_token|refresh_token|id_token|api_key|apikey)\s*([=:])\s*([\"']?)([A-Za-z0-9._~+/-]{8,})\3"
+)
+_PROVIDER_KEY_PATTERN = re.compile(
+    r"\b(sk-or-v1-[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{20,})\b"
+)
 
 
 def redact_jwt_tokens(text: str | None) -> str:
@@ -44,6 +54,89 @@ def redact_jwt_tokens(text: str | None) -> str:
     if not text:
         return ""
     return _JWT_PATTERN.sub(r"\1[REDACTED_SIGNATURE]", str(text))
+
+
+def sanitize_sensitive_report_text(text: str | None) -> str:
+    """Redact cookies, bearer tokens, session identifiers, and API keys for distributed exports."""
+    if not text:
+        return ""
+    cleaned = redact_jwt_tokens(str(text))
+    cleaned = _BEARER_PATTERN.sub(r"\1[REDACTED_TOKEN]", cleaned)
+    cleaned = _COOKIE_HDR_PATTERN.sub(r"\1[REDACTED_COOKIE]", cleaned)
+    cleaned = _SESSION_KV_PATTERN.sub(r"\1\2\3[REDACTED_CREDENTIAL]\3", cleaned)
+    cleaned = _PROVIDER_KEY_PATTERN.sub("[REDACTED_API_KEY]", cleaned)
+    return cleaned
+
+
+def sanitize_finding_for_export(finding: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a finding with sensitive tokens/cookies redacted and dual hashes preserved."""
+    sanitized = dict(finding)
+    orig_hash = sanitized.get("original_evidence_hash") or sanitized.get("evidence_hash")
+    if orig_hash:
+        sanitized["original_evidence_hash"] = str(orig_hash)
+
+    evidence_fields = (
+        "reproducible_request",
+        "reproducible_response",
+        "verification_response",
+        "evidence_snippet",
+        "evidence",
+        "poc_script_code",
+    )
+    for field in evidence_fields:
+        val = sanitized.get(field)
+        if isinstance(val, str) and val:
+            sanitized[field] = sanitize_sensitive_report_text(val)
+
+    vb = sanitized.get("verification")
+    if isinstance(vb, dict):
+        vb_copy = dict(vb)
+        for field in ("reproducible_request", "verification_response"):
+            val = vb_copy.get(field)
+            if isinstance(val, str) and val:
+                vb_copy[field] = sanitize_sensitive_report_text(val)
+        sanitized["verification"] = vb_copy
+
+    primary_sanitized = (
+        sanitized.get("reproducible_response")
+        or sanitized.get("verification_response")
+        or sanitized.get("evidence_snippet")
+        or sanitized.get("evidence")
+        or sanitized.get("reproducible_request")
+        or ""
+    )
+    if isinstance(primary_sanitized, str) and primary_sanitized.strip():
+        sanitized["sanitized_export_hash"] = hashlib.sha256(
+            primary_sanitized.encode("utf-8", errors="replace")
+        ).hexdigest()
+    elif orig_hash:
+        sanitized["sanitized_export_hash"] = str(orig_hash)
+
+    return sanitized
+
+
+def sanitize_run_for_export(run_data: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow-copied run dict with findings and trace evidence sanitized for distribution."""
+    exported = dict(run_data)
+    findings = exported.get("findings")
+    if isinstance(findings, list):
+        exported["findings"] = [
+            sanitize_finding_for_export(f) if isinstance(f, dict) else f for f in findings
+        ]
+    candidates = exported.get("candidates")
+    if isinstance(candidates, list):
+        clean_cands = []
+        for c in candidates:
+            if isinstance(c, dict):
+                c_copy = dict(c)
+                for cf in ("evidence", "evidence_detail", "output", "detail"):
+                    if isinstance(c_copy.get(cf), str) and c_copy[cf]:
+                        c_copy[cf] = sanitize_sensitive_report_text(c_copy[cf])
+                clean_cands.append(c_copy)
+            else:
+                clean_cands.append(c)
+        exported["candidates"] = clean_cands
+    return exported
 
 
 def _content_bytes(value: str | bytes | None) -> bytes:

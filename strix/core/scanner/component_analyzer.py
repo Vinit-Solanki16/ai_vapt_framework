@@ -224,7 +224,7 @@ def analyze_page_components(
             )
 
     if "express" not in seen and any(
-        k in html_body.lower() for k in ["express", "juice", "node", "angular"]
+        k in html_body.lower() for k in ["x-powered-by: express", "owasp juice shop", "juice-shop"]
     ):
         seen.add("express")
         components.append(

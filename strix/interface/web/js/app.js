@@ -27,9 +27,16 @@
       { id: 'deepseek-r1:1.5b', name: 'DeepSeek R1 1.5B (Local)', free: true, pricing_status: 'free' },
     ],
     google: [
-      { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash (Fast)', free: false, pricing_status: 'paid' },
-      { id: 'gemini-1.5-pro', name: 'Gemini 1.5 Pro (Flagship)', free: false, pricing_status: 'paid' },
-      { id: 'gemini-1.5-flash', name: 'Gemini 1.5 Flash', free: false, pricing_status: 'paid' },
+      { id: 'gemini-flash-latest', name: 'Gemini Flash Latest (Free Tier Verified)', free: true, pricing_status: 'free' },
+      { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite (Free Tier)', free: true, pricing_status: 'free' },
+      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Free Tier)', free: true, pricing_status: 'free' },
+      { id: 'gemini-3.1-flash-lite', name: 'Gemini 3.1 Flash-Lite (Free Tier)', free: true, pricing_status: 'free' },
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen (Free Tier)', free: true, pricing_status: 'free' },
+    ],
+    groq: [
+      { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile (Groq Free)', free: true, pricing_status: 'free' },
+      { id: 'openai/gpt-oss-120b', name: 'GPT-OSS 120B (Groq Free)', free: true, pricing_status: 'free' },
+      { id: 'qwen/qwen3.8-27b', name: 'Qwen 3.8 27B (Groq Free)', free: true, pricing_status: 'free' },
     ],
     openai: [
       { id: 'gpt-4o-mini', name: 'GPT-4o Mini (Fast)', free: false, pricing_status: 'paid' },
@@ -94,7 +101,7 @@
       openrouter: { apiKey: '', model: 'deepseek/deepseek-r1:free', customModel: '', search: '', models: [] },
       openai: { apiKey: '', model: 'gpt-4o-mini', customModel: '', search: '', models: [] },
       anthropic: { apiKey: '', model: 'claude-3-5-sonnet-20241022', customModel: '', search: '', models: [] },
-      google: { apiKey: '', model: 'gemini-2.0-flash', customModel: '', search: '', models: [] },
+      google: { apiKey: '', model: 'gemini-flash-latest', customModel: '', search: '', models: [] },
       ollama: { baseUrl: 'http://127.0.0.1:11434', apiKey: '', model: '', customModel: '', search: '', models: [] },
       cloud_hosted: { profileId: null, model: '', customModel: '', search: '', models: [] },
     },
@@ -184,6 +191,7 @@
     elements.providerResumeMessage = document.getElementById('provider-resume-message');
     elements.resumeProviderSelect = document.getElementById('resume-provider-select');
     elements.resumeModelSelect = document.getElementById('resume-model-select');
+    elements.resumeMaxTurns = document.getElementById('resume-max-turns');
     elements.resumeApiKey = document.getElementById('resume-api-key');
     elements.resumeConfirmCheckbox = document.getElementById('resume-confirm-checkbox');
     elements.resumeWarnProvider = document.getElementById('resume-warn-provider');
@@ -1873,7 +1881,8 @@
     if (elements.progressTurnsText) {
       const maxTurns = prog.total || run?.max_turns || 500;
       const curTurns = prog.current !== undefined ? Math.min(prog.current, maxTurns) : 0;
-      elements.progressTurnsText.textContent = `${curTurns} / ${maxTurns} Turns`;
+      const apiSuffix = prog.api_attempts > 0 ? ` (${prog.api_attempts} API)` : '';
+      elements.progressTurnsText.textContent = `${curTurns} / ${maxTurns} Turns${apiSuffix}`;
     }
   }
 
@@ -2117,11 +2126,28 @@
         if (elements.providerResumeMessage) {
           elements.providerResumeMessage.textContent = run.provider_error || run.error || `Assessment halted in status ${status}. All reconnaissance, candidate queue, and findings are preserved. You can resume below with the current or alternative AI configuration.`;
         }
+        const rawActiveProv = String(run.active_provider || '').toLowerCase();
+        const normActiveProv = rawActiveProv === 'gemini' ? 'google' : rawActiveProv;
+        const preserveActive = Boolean(
+          normActiveProv && (status === 'paused_execution_limit' || !run.provider_error)
+        );
+        const defaultResumeProv = preserveActive ? normActiveProv : (run.provider || 'openrouter');
+        const defaultResumeModel = (
+          preserveActive && run.active_model
+            ? String(run.active_model).replace(/^gemini\//, '')
+            : (run.model || '')
+        );
         if (elements.resumeProviderSelect && !elements.resumeProviderSelect.dataset.userEdited) {
-          elements.resumeProviderSelect.value = run.provider || 'openrouter';
+          elements.resumeProviderSelect.value = defaultResumeProv;
         }
-        const activeProv = elements.resumeProviderSelect ? elements.resumeProviderSelect.value : (run.provider || 'openrouter');
-        updateResumeModelsDropdown(activeProv, run.model);
+        const activeProv = elements.resumeProviderSelect ? elements.resumeProviderSelect.value : defaultResumeProv;
+        updateResumeModelsDropdown(activeProv, defaultResumeModel);
+        if (elements.resumeMaxTurns && !elements.resumeMaxTurns.dataset.userEdited) {
+          const curMax = Number(run.max_turns || 50);
+          elements.resumeMaxTurns.value = status === 'paused_execution_limit'
+            ? String(Math.min(500, Math.max(curMax + 25, Number(run.turns_consumed || curMax) + 25)))
+            : String(curMax);
+        }
         if (elements.resumeWarnProvider) elements.resumeWarnProvider.textContent = activeProv;
         if (elements.resumeWarnModel && elements.resumeModelSelect) {
           elements.resumeWarnModel.textContent = elements.resumeModelSelect.value;
@@ -3567,6 +3593,12 @@
       });
     }
 
+    if (elements.resumeMaxTurns) {
+      elements.resumeMaxTurns.addEventListener('input', () => {
+        elements.resumeMaxTurns.dataset.userEdited = 'true';
+      });
+    }
+
     if (elements.btnResumeAssessment) {
       elements.btnResumeAssessment.addEventListener('click', async () => {
         const runId = state.activeRunId || state.latestRunData?.run_id;
@@ -3578,12 +3610,14 @@
         const provider = elements.resumeProviderSelect ? elements.resumeProviderSelect.value : (state.latestRunData?.provider || 'openrouter');
         const model = elements.resumeModelSelect ? elements.resumeModelSelect.value : (state.latestRunData?.model || 'default');
         const apiKey = elements.resumeApiKey ? elements.resumeApiKey.value.trim() : '';
+        const rawMaxTurns = elements.resumeMaxTurns ? parseInt(elements.resumeMaxTurns.value, 10) : NaN;
 
         try {
           elements.btnResumeAssessment.disabled = true;
           elements.btnResumeAssessment.innerHTML = `<span>⏳</span> Resuming...`;
           const payload = { model: model, provider: provider };
           if (apiKey) payload.api_key = apiKey;
+          if (!Number.isNaN(rawMaxTurns) && rawMaxTurns >= 1) payload.max_turns = rawMaxTurns;
           const res = await fetch(`/runs/${runId}/resume`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

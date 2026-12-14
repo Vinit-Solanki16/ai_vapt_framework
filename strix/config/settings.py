@@ -100,6 +100,23 @@ class LlmSettings(BaseSettings):
         ge=0,
         alias="LLM_MAX_TOOL_CALLS_PER_TURN",
     )
+    resource_efficient: bool | None = Field(
+        default=None,
+        alias="STRIX_RESOURCE_EFFICIENT",
+    )
+
+    @field_validator("resource_efficient", mode="before")
+    @classmethod
+    def _normalize_resource_efficient(cls, value: object) -> object:
+        if isinstance(value, str):
+            norm = value.strip().lower()
+            if norm in ("", "auto", "none"):
+                return None
+            if norm in ("1", "true", "yes", "on"):
+                return True
+            if norm in ("0", "false", "no", "off"):
+                return False
+        return value
 
     @field_validator("api_type", "reasoning_effort", mode="before")
     @classmethod
@@ -141,17 +158,20 @@ class ContextSettings(BaseSettings):
 
     auto_compact: bool = Field(default=True, alias="STRIX_CONTEXT_AUTO_COMPACT")
     compact_buffer_tokens: int = Field(default=20_000, gt=0, alias="STRIX_CONTEXT_BUFFER_TOKENS")
+    soft_compact_tokens: int = Field(
+        default=36_000, ge=0, alias="STRIX_CONTEXT_SOFT_COMPACT_TOKENS"
+    )
     keep_tokens: int = Field(default=8_000, gt=0, alias="STRIX_CONTEXT_KEEP_TOKENS")
     model_context_window: int | None = Field(default=None, alias="STRIX_MODEL_CONTEXT_WINDOW")
     fallback_context_tokens: int = Field(
         default=128_000, gt=0, alias="STRIX_CONTEXT_FALLBACK_TOKENS"
     )
     summary_max_tokens: int = Field(default=4_096, gt=0, alias="STRIX_CONTEXT_SUMMARY_TOKENS")
-    tool_output_max_tokens: int = Field(default=8_000, gt=0, alias="STRIX_TOOL_OUTPUT_MAX_TOKENS")
-    tool_output_max_lines: int = Field(default=2_000, gt=0, alias="STRIX_TOOL_OUTPUT_MAX_LINES")
+    tool_output_max_tokens: int = Field(default=4_000, gt=0, alias="STRIX_TOOL_OUTPUT_MAX_TOKENS")
+    tool_output_max_lines: int = Field(default=600, gt=0, alias="STRIX_TOOL_OUTPUT_MAX_LINES")
     # Floor above the truncation-notice size so a preview always fits.
     tool_output_max_bytes: int = Field(
-        default=50 * 1024, ge=1024, alias="STRIX_TOOL_OUTPUT_MAX_BYTES"
+        default=24 * 1024, ge=1024, alias="STRIX_TOOL_OUTPUT_MAX_BYTES"
     )
 
 
@@ -231,3 +251,22 @@ class Settings(BaseSettings):
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
     integrations: IntegrationSettings = Field(default_factory=IntegrationSettings)
     viewer: ViewerSettings = Field(default_factory=ViewerSettings)
+
+
+def is_resource_efficient_mode(
+    *,
+    settings: Settings | None = None,
+    scan_mode: str = "deep",
+    free_only: bool = False,
+) -> bool:
+    """Resolve whether resource-efficient prompts, tool schemas, and concurrency apply.
+
+    Explicit ``STRIX_RESOURCE_EFFICIENT`` wins; otherwise ``auto`` activates
+    for free-only provider routes and quick scans while leaving full paid
+    deep/standard runs unrestricted.
+    """
+    llm_cfg = getattr(settings, "llm", None) if settings is not None else None
+    cfg = getattr(llm_cfg, "resource_efficient", None) if llm_cfg is not None else None
+    if cfg is not None:
+        return bool(cfg)
+    return bool(free_only or scan_mode == "quick")

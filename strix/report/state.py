@@ -63,6 +63,33 @@ class ReportRollbackError(RuntimeError):
         )
 
 
+_NON_COMPLETION_EXIT_REASONS = frozenset(
+    {
+        "turn_limit_reached",
+        "max_turns_exceeded",
+        "budget_exceeded",
+        "rate_limited",
+        "missing_finish_scan",
+        "error",
+        "interrupted",
+        "cancelled",
+        "failed",
+    }
+)
+_TERMINAL_OR_PAUSED_STATUSES = frozenset(
+    {
+        "failed",
+        "interrupted",
+        "aborted",
+        "cancelled",
+        "provider_blocked",
+        "paused_provider_limit",
+        "paused_execution_limit",
+        "partial",
+    }
+)
+
+
 def _strix_version() -> str | None:
     """Best-effort package version for the SARIF tool.driver.version field."""
     try:
@@ -290,6 +317,15 @@ class ReportState:
             "auth_mode": auth_mode,
             "targets_info": [],
             "llm_usage": self._build_llm_usage_record(),
+            "api_requests_summary": {
+                "total_attempts": 0,
+                "successful": 0,
+                "failed": 0,
+                "retried": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_tokens": 0,
+            },
         }
         self._run_dir: Path | None = None
         self._saved_vuln_ids: set[str] = set()
@@ -922,6 +958,17 @@ class ReportState:
         """Live accumulated LLM cost, independent of the persisted run-record snapshot."""
         return self._llm_usage.total_cost
 
+    def can_mark_complete(self) -> bool:
+        """Return True only when required final report fields exist and exit reason is clean."""
+        if not (self.final_scan_result and self.final_scan_result.strip()):
+            return False
+        if not (
+            isinstance(self.scan_results, dict)
+            and self.scan_results.get("scan_completed") is True
+        ):
+            return False
+        return self.scan_ended_exit_reason not in _NON_COMPLETION_EXIT_REASONS
+
     def update_scan_final_fields(
         self,
         executive_summary: str,
@@ -929,7 +976,7 @@ class ReportState:
         technical_analysis: str,
         recommendations: str,
     ) -> None:
-        self.scan_results = {
+        new_results = {
             "scan_completed": True,
             "executive_summary": executive_summary.strip(),
             "methodology": methodology.strip(),
@@ -937,12 +984,35 @@ class ReportState:
             "recommendations": recommendations.strip(),
             "success": True,
         }
+        report_path = self.get_run_dir() / "penetration_test_report.md"
+        if (
+            self.run_record.get("status") == "completed"
+            and self.scan_results == new_results
+            and report_path.is_file()
+        ):
+            return
 
+        self.scan_results = new_results
         self.final_scan_result = self._format_final_scan_result(self.scan_results)
         self.run_record["scan_results"] = self.scan_results
+        if self.scan_ended_exit_reason is None:
+            self.scan_ended_exit_reason = "finished_by_tool"
+        self.run_record["scan_ended_exit_reason"] = self.scan_ended_exit_reason
+
+        # Persist the final executive report BEFORE transitioning status to completed,
+        # so an interrupted/failed write can never leave run.json falsely marked completed.
+        self._sync_llm_usage_record()
+        self._write_artifacts()
+        if not report_path.is_file():
+            raise RuntimeError(
+                f"Executive report was not persisted to {report_path}; refusing to mark completed"
+            )
 
         logger.info("Updated scan final fields")
         self.save_run_data(mark_complete=True)
+        # Re-write artifacts after status transitions to completed so Markdown/CSV/SARIF
+        # never retain a stale "Status: RUNNING" header.
+        self._write_artifacts()
         posthog.end(self, exit_reason="finished_by_tool")
         scarf.end(self, exit_reason="finished_by_tool")
 
@@ -996,18 +1066,48 @@ class ReportState:
         )
 
     def save_run_data(self, mark_complete: bool = False, status: str | None = None) -> None:
+        if self.scan_ended_exit_reason:
+            self.run_record["scan_ended_exit_reason"] = self.scan_ended_exit_reason
+
         if mark_complete:
-            self.end_time = datetime.now(UTC).isoformat()
-            self.run_record["end_time"] = self.end_time
-            self.run_record["status"] = "completed"
-        elif status and self.run_record.get("status") != "completed":
+            report_path = self.get_run_dir() / "penetration_test_report.md"
+            if self.can_mark_complete() and report_path.is_file():
+                if self.end_time is None or self.run_record.get("status") != "completed":
+                    self.end_time = datetime.now(UTC).isoformat()
+                self.run_record["end_time"] = self.end_time
+                self.run_record["status"] = "completed"
+            else:
+                logger.warning(
+                    "Refusing to mark run %s completed without persisted final report "
+                    "(exit_reason=%s, has_final_scan_result=%s, report_exists=%s)",
+                    self.run_id,
+                    self.scan_ended_exit_reason,
+                    bool(self.final_scan_result),
+                    report_path.is_file(),
+                )
+                fallback_status = status
+                if not fallback_status:
+                    if self.scan_ended_exit_reason in ("turn_limit_reached", "budget_exceeded"):
+                        fallback_status = "paused_execution_limit"
+                    elif self.scan_ended_exit_reason == "rate_limited":
+                        fallback_status = "provider_blocked"
+                    else:
+                        fallback_status = "partial"
+                if self.end_time is None:
+                    self.end_time = datetime.now(UTC).isoformat()
+                self.run_record["end_time"] = self.end_time
+                self.run_record["status"] = fallback_status
+        elif status:
             current_status = self.run_record.get("status")
-            if status == "stopped" and current_status in {"failed", "interrupted"}:
-                status = str(current_status)
-            if self.end_time is None:
-                self.end_time = datetime.now(UTC).isoformat()
-            self.run_record["end_time"] = self.end_time
-            self.run_record["status"] = status
+            if current_status == "completed" and self.can_mark_complete():
+                pass
+            else:
+                if status == "stopped" and current_status in _TERMINAL_OR_PAUSED_STATUSES:
+                    status = str(current_status)
+                if self.end_time is None:
+                    self.end_time = datetime.now(UTC).isoformat()
+                self.run_record["end_time"] = self.end_time
+                self.run_record["status"] = status
 
         self._sync_llm_usage_record()
         self._save_artifacts()
@@ -1251,12 +1351,13 @@ def record_llm_request(event: LlmRequestEvent) -> None:
     if report_state is None:
         return
     details = event.details or {}
+    prov_label = details.get("upstream_provider") or event.provider
     report_state.run_record.setdefault("llm_requests", []).append(
         {
             "started_at": event.started_at.isoformat(),
             "agent_id": event.agent_id,
             "model": event.model,
-            "provider": details.get("upstream_provider") or event.provider,
+            "provider": prov_label,
             "outcome": event.outcome,
             "status": event.status_code,
             "duration_ms": event.duration_ms,
@@ -1267,6 +1368,35 @@ def record_llm_request(event: LlmRequestEvent) -> None:
             "retry_attempt": event.retry_attempt,
         }
     )
+    summary = report_state.run_record.setdefault(
+        "api_requests_summary",
+        {
+            "total_attempts": 0,
+            "successful": 0,
+            "failed": 0,
+            "retried": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+        },
+    )
+    summary["total_attempts"] = int(summary.get("total_attempts", 0)) + 1
+    if event.outcome == "success":
+        summary["successful"] = int(summary.get("successful", 0)) + 1
+        report_state.run_record["active_provider"] = event.provider or prov_label
+        report_state.run_record["active_model"] = event.model
+    else:
+        summary["failed"] = int(summary.get("failed", 0)) + 1
+    if (event.retry_attempt or 0) > 0:
+        summary["retried"] = int(summary.get("retried", 0)) + 1
+    if event.input_tokens:
+        summary["input_tokens"] = int(summary.get("input_tokens", 0)) + int(event.input_tokens)
+    if event.output_tokens:
+        summary["output_tokens"] = int(summary.get("output_tokens", 0)) + int(event.output_tokens)
+    if event.cached_input_tokens:
+        summary["cached_tokens"] = int(summary.get("cached_tokens", 0)) + int(
+            event.cached_input_tokens
+        )
 
 
 def record_tool_call(

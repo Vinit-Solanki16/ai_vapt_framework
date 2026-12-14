@@ -566,6 +566,71 @@ def evaluate_finding_verification(finding: dict[str, Any]) -> tuple[str, str, bo
             False,
         )
 
+    # Rule 4b: SQL Injection / Authentication Bypass
+    if (
+        "sql" in title_lower
+        or "sqli" in title_lower
+        or "cwe-89" in str(finding.get("cwe_id", "")).lower()
+    ):
+        sql_error_markers = (
+            "sql syntax",
+            "you have an error in your sql",
+            "mysql_",
+            "mysqli",
+            "sqlite3",
+            "sqlite_error",
+            "postgresql",
+            "pg_query",
+            "ora-0",
+            "odbc sql",
+            "microsoft ole db",
+            "unclosed quotation mark",
+            "syntax error at or near",
+        )
+        auth_token_markers = (
+            '"token":',
+            '"authentication":',
+            '"access_token":',
+            '"role":"admin"',
+            '"role": "admin"',
+            "eyj",
+            "welcome admin",
+            "logged in as admin",
+            "authentication bypass confirmed",
+        )
+        differential_markers = (
+            "boolean differential",
+            "time-based blind",
+            "sleep(",
+            "waitfor delay",
+            "pg_sleep(",
+            "union select",
+            "extracted database",
+            "sqlmap",
+        )
+        has_sql_error = any(m in response for m in sql_error_markers)
+        has_auth_proof = any(m in response for m in auth_token_markers)
+        has_diff_proof = any(m in response or m in procedure for m in differential_markers)
+        is_generic_html = "<!doctype html" in response or "<html" in response
+
+        if has_sql_error or has_auth_proof or has_diff_proof:
+            return (
+                VerificationState.VERIFIED.value,
+                "SQL injection confirmed via database error signature, differential proof, or verified authentication token.",
+                True,
+            )
+        if is_generic_html or not response.strip():
+            return (
+                VerificationState.UNCONFIRMED.value,
+                "SQL injection probe returned a generic HTML response without SQL error signatures, extracted database data, or verified session/token elevation.",
+                False,
+            )
+        return (
+            VerificationState.UNCONFIRMED.value,
+            "SQL injection probe did not produce verifiable SQL error, differential proof, or authentication bypass evidence.",
+            False,
+        )
+
     # Rule 5: Generic Verification Check via VerificationBlock contract
     vb_data = finding.get("verification") or {}
     vb = VerificationBlock(

@@ -6,6 +6,7 @@ import dataclasses
 import inspect
 import json
 import logging
+import os
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -626,6 +627,17 @@ def _finish_tool_use_behavior(
 
 
 _COVERAGE_TOOLS: tuple[Tool, ...] = (record_coverage, update_coverage, list_coverage)
+_MCP_TOOLS: tuple[Tool, ...] = (list_mcps, search_mcp_tools, get_mcp_tool_schema, describe_mcp, call_mcp)
+_PROXY_TOOLS: tuple[Tool, ...] = (
+    list_requests,
+    view_request,
+    repeat_request,
+    list_sitemap,
+    view_sitemap_entry,
+    scope_rules,
+)
+_WEB_SEARCH_TOOLS: tuple[Tool, ...] = (web_search, web_get_contents)
+_GAP_TOOLS: tuple[Tool, ...] = (record_vulnerability_outcome, record_probe_outcome)
 _FINISH_SCAN_COVERAGE_STEP = re.compile(
     r"\n5\. \*\*Coverage reconciliation\.\*\*.*?(?=\n\n)", re.DOTALL
 )
@@ -746,6 +758,10 @@ def build_strix_agent(
     finish_tool: Tool = finish_scan,
     report_tool: Tool = create_vulnerability_report,
     coverage_tools: bool = True,
+    include_mcp_tools: bool = True,
+    include_dependency_tool: bool = True,
+    resource_efficient: bool = False,
+    include_gap_tools: bool = True,
 ) -> SandboxAgent[Any]:
     """Build a SandboxAgent for either root or child use.
 
@@ -763,6 +779,8 @@ def build_strix_agent(
             ``create_vulnerability_report``.
         coverage_tools: Give the agent the coverage ledger tools and the
             prompt rules for them.
+        resource_efficient: Trim role-irrelevant tools and use compact prompts.
+        include_gap_tools: Include GAP verification and probe-outcome tools.
     """
     if instructions_override is not None:
         instructions = instructions_override
@@ -779,6 +797,7 @@ def build_strix_agent(
             supports_images=supports_images,
             report_tool=report_tool.name,
             coverage_tools=coverage_tools,
+            resource_efficient=resource_efficient,
         )
 
     agent_tools = [*_EXTRA_TOOLS, *(extra_tools or [])]
@@ -790,6 +809,23 @@ def build_strix_agent(
         base_tools = [t for t in base_tools if t not in _COVERAGE_TOOLS]
         if finish_tool is finish_scan:
             finish_tool = _without_coverage_step(finish_scan)
+    if not include_mcp_tools:
+        base_tools = [t for t in base_tools if t not in _MCP_TOOLS]
+    if not include_dependency_tool:
+        base_tools = [t for t in base_tools if t is not create_dependency_report]
+    if not include_gap_tools:
+        base_tools = [t for t in base_tools if t not in _GAP_TOOLS]
+    if resource_efficient:
+        if not (os.environ.get("EXA_API_KEY", "").strip() or os.environ.get("PERPLEXITY_API_KEY", "").strip()):
+            base_tools = [t for t in base_tools if t not in _WEB_SEARCH_TOOLS]
+        if is_root:
+            base_tools = [
+                t
+                for t in base_tools
+                if t not in _PROXY_TOOLS and t is not record_probe_outcome
+            ]
+        else:
+            base_tools = [t for t in base_tools if t is not save_threat_model]
     if is_root:
         tools: list[Tool] = [*base_tools, *agent_tools, finish_tool]
     else:
@@ -849,6 +885,10 @@ def make_child_factory(
     supports_images: bool = True,
     report_tool: Tool = create_vulnerability_report,
     coverage_tools: bool = True,
+    include_mcp_tools: bool = True,
+    include_dependency_tool: bool = True,
+    resource_efficient: bool = False,
+    include_gap_tools: bool = True,
 ) -> Any:
     """Return the runner-owned builder used by ``spawn_child_agent``.
 
@@ -873,6 +913,10 @@ def make_child_factory(
             supports_images=supports_images,
             report_tool=report_tool,
             coverage_tools=coverage_tools,
+            include_mcp_tools=include_mcp_tools,
+            include_dependency_tool=include_dependency_tool,
+            resource_efficient=resource_efficient,
+            include_gap_tools=include_gap_tools,
         )
 
     return _factory

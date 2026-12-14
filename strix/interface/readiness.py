@@ -259,6 +259,32 @@ def _check_llm_provider(
 
     # Determine key presence using runtime credentials hierarchy
     key = get_runtime_credential(provider, override_key=api_key_override) or ""
+    xlsx_loaded_count = 0
+    cred_source = ""
+    if (
+        not key
+        and not os.environ.get("PYTEST_CURRENT_TEST")
+        and provider
+        in (
+            "openrouter",
+            "groq",
+            "google",
+        )
+    ):
+        try:
+            from strix.llm.fallback_gateway import load_credentials_from_xlsx
+
+            xlsx_creds = load_credentials_from_xlsx()
+            match = next(
+                (c for c in xlsx_creds if c.provider == provider),
+                xlsx_creds[0] if xlsx_creds else None,
+            )
+            if match is not None:
+                key = match.secret
+                cred_source = "xlsx"
+                xlsx_loaded_count = len(xlsx_creds)
+        except Exception:
+            pass
     has_key = bool(key and str(key).strip())
     is_placeholder = is_placeholder_credential(key)
 
@@ -268,6 +294,9 @@ def _check_llm_provider(
         "credential_configured": has_key and not is_placeholder,
         "credential_length": len(key) if has_key else 0,
     }
+    if cred_source:
+        details["credential_source"] = cred_source
+        details["xlsx_credentials_loaded"] = xlsx_loaded_count
 
     if not model:
         return ComponentReadiness(
@@ -306,6 +335,23 @@ def _check_llm_provider(
                 from strix.llm.provider_validation import validate_openrouter_credential
 
                 val = validate_openrouter_credential(key)
+                if (
+                    not val.valid
+                    and not api_key_override
+                    and not os.environ.get("PYTEST_CURRENT_TEST")
+                ):
+                    from strix.llm.fallback_gateway import load_credentials_from_xlsx
+
+                    xlsx_creds = load_credentials_from_xlsx()
+                    for xc in xlsx_creds:
+                        if xc.provider != "openrouter":
+                            continue
+                        xval = validate_openrouter_credential(xc.secret)
+                        if xval.valid:
+                            val = xval
+                            details["credential_source"] = "xlsx_fallback"
+                            details["xlsx_credentials_loaded"] = len(xlsx_creds)
+                            break
                 if val.status == "quota_exceeded":
                     return ComponentReadiness(
                         name="llm_provider",

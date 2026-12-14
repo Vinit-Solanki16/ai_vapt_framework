@@ -525,7 +525,7 @@ def validate_google_credential(api_key: str) -> GoogleValidateResponse:
             models=[],
         )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models"
     try:
         req = urllib.request.Request(
             url,
@@ -539,13 +539,15 @@ def validate_google_credential(api_key: str) -> GoogleValidateResponse:
                 models = [
                     m.get("name", "").replace("models/", "")
                     for m in data.get("models", [])
-                    if isinstance(m, dict) and "gemini" in m.get("name", "").lower()
+                    if isinstance(m, dict)
+                    and "gemini" in m.get("name", "").lower()
+                    and "generateContent" in (m.get("supportedGenerationMethods") or ["generateContent"])
                 ]
                 return GoogleValidateResponse(
                     status="configured",
                     message="Google Gemini connection verified successfully",
                     valid=True,
-                    models=models[:15],
+                    models=models[:25],
                 )
             return GoogleValidateResponse(
                 status="invalid_credentials",
@@ -558,6 +560,13 @@ def validate_google_credential(api_key: str) -> GoogleValidateResponse:
             return GoogleValidateResponse(
                 status="invalid_credentials",
                 message="Invalid Google Gemini API key (authentication failed)",
+                valid=False,
+                models=[],
+            )
+        if err.code == 429:
+            return GoogleValidateResponse(
+                status="rate_limited",
+                message="Google Gemini rate limit reached (HTTP 429)",
                 valid=False,
                 models=[],
             )
@@ -574,6 +583,115 @@ def validate_google_credential(api_key: str) -> GoogleValidateResponse:
             valid=False,
             models=[],
         )
+
+
+# ---------------------------------------------------------------------------
+# 4b. Groq Cloud Validation & Discovery (zero token cost)
+# ---------------------------------------------------------------------------
+def validate_groq_credential(api_key: str) -> list[DiscoveredModelInfo] | dict[str, Any]:
+    """Validate Groq API key against /openai/v1/models and return free-tier chat models."""
+    from strix.llm.fallback_gateway import classify_model_pricing_tier
+
+    key = (api_key or "").strip()
+    if not key:
+        return {
+            "status": "invalid_credentials",
+            "message": "No Groq API key provided",
+            "valid": False,
+            "catalogue_count": 0,
+            "models": [],
+        }
+
+    url = "https://api.groq.com/openai/v1/models"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "AI-VAPT/1.0", "Authorization": f"Bearer {key}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            if resp.status != 200:
+                return {
+                    "status": "error",
+                    "message": f"Groq API returned HTTP {resp.status}",
+                    "valid": False,
+                    "catalogue_count": 0,
+                    "models": [],
+                }
+            data = json.loads(resp.read().decode("utf-8"))
+            discovered: list[DiscoveredModelInfo] = []
+            for m in data.get("data") or []:
+                if not isinstance(m, dict) or not m.get("id") or m.get("active") is False:
+                    continue
+                mid = str(m["id"])
+                tier = classify_model_pricing_tier("groq", mid)
+                if tier not in ("CONFIRMED_FREE", "FREE_TIER_ELIGIBLE"):
+                    continue
+                ctx = int(m.get("context_window") or 32768)
+                if ctx < 32768:
+                    continue
+                discovered.append(
+                    DiscoveredModelInfo(
+                        id=mid,
+                        name=f"{mid} (Groq Free Tier)",
+                        provider="groq",
+                        pricing_status="free",
+                        free=True,
+                        context_length=ctx,
+                    )
+                )
+            return {
+                "status": "configured",
+                "message": f"Groq verified ({len(discovered)} free-tier chat models available)",
+                "valid": True,
+                "catalogue_count": len(discovered),
+                "models": discovered,
+            }
+    except urllib.error.HTTPError as err:
+        err_body = ""
+        try:
+            err_body = err.read().decode("utf-8", errors="ignore")
+        except Exception:
+            pass
+        if err.code == 400 and "organization_restricted" in err_body.lower():
+            return {
+                "status": "invalid_credentials",
+                "message": "Groq organization is restricted for this key",
+                "valid": False,
+                "catalogue_count": 0,
+                "models": [],
+            }
+        if err.code in (401, 403):
+            return {
+                "status": "invalid_credentials",
+                "message": "Invalid Groq API key (Unauthorized)",
+                "valid": False,
+                "catalogue_count": 0,
+                "models": [],
+            }
+        if err.code == 429:
+            return {
+                "status": "rate_limited",
+                "message": "Groq rate limit reached (HTTP 429)",
+                "valid": False,
+                "catalogue_count": 0,
+                "models": [],
+            }
+        return {
+            "status": "error",
+            "message": f"Groq API returned HTTP {err.code}",
+            "valid": False,
+            "catalogue_count": 0,
+            "models": [],
+        }
+    except Exception as exc:
+        return {
+            "status": "unreachable",
+            "message": f"Network error connecting to Groq: {exc}",
+            "valid": False,
+            "catalogue_count": 0,
+            "models": [],
+        }
 
 
 # ---------------------------------------------------------------------------

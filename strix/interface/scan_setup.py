@@ -108,10 +108,40 @@ async def preflight_model_connection(
 ) -> None:
     """Verify the configured model route before starting a scan."""
     from strix.config.models import StrixProvider, configure_sdk_model_defaults
+    from strix.llm.fallback_gateway import get_fallback_gateway, infer_free_only_mode
 
     resolved_settings = load_settings() if settings is None else settings
     check_header_safe_credentials(resolved_settings)
     configure_sdk_model_defaults(resolved_settings)
+
+    if not os.environ.get("PYTEST_CURRENT_TEST") and infer_free_only_mode(
+        os.environ.get("STRIX_LLM_PROVIDER", ""), model_name
+    ):
+        gateway = get_fallback_gateway()
+        gateway.configure(
+            primary_provider=os.environ.get("STRIX_LLM_PROVIDER", ""),
+            primary_model=model_name,
+            primary_api_key=getattr(resolved_settings.llm, "api_key", None),
+            free_only_mode=True,
+            load_xlsx=True,
+            verify_metadata=True,
+        )
+        if gateway.enabled:
+            route = gateway.resolve_route()
+            if route is not None:
+                logger.info(
+                    "Metadata-only preflight verified healthy free route: %s/%s",
+                    route.provider,
+                    route.model,
+                )
+                return
+            raise ModelConnectionError(
+                model_name,
+                RuntimeError(
+                    "No compatible free-tier AI provider credential is healthy or has remaining quota."
+                ),
+            )
+
     model = StrixProvider().get_model(model_name)
     await preflight_request(
         model,

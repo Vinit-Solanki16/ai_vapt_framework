@@ -272,10 +272,30 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         if not isinstance(requests, int):
             return
         turns_used = requests + 1
+        remaining = max(self._max_turns - turns_used, 0)
+        is_root = context.context.get("parent_id") is None
+        if is_root and not self._interactive and self._max_turns >= 10:
+            reserve_turns = min(4, max(2, self._max_turns // 10))
+            if remaining <= reserve_turns and not context.context.get("_turn_reserve_active"):
+                context.context["_turn_reserve_active"] = True
+                coordinator = coordinator_from_context(context.context)
+                finish_tool = (
+                    coordinator.root_finish_tool if coordinator is not None else "finish_scan"
+                )
+                input_items.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"[CRITICAL] Finalization reserve reached ({turns_used}/{self._max_turns} "
+                            f"turns used, {remaining} remaining): do NOT spawn new sub-agents. "
+                            f"Close out any open checks concisely and call {finish_tool} cleanly "
+                            "before the turn budget runs out so the final report is generated."
+                        ),
+                    }
+                )
         stage = _crossed_stage(turns_used / self._max_turns, _TURN_WARN_BANDS)
         if stage is None:
             return
-        remaining = max(self._max_turns - turns_used, 0)
         pct = round(100 * turns_used / self._max_turns)
         content = (
             f"[{_urgency(stage)}] Turn budget: {turns_used}/{self._max_turns} used ({pct}%). "

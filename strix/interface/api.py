@@ -154,10 +154,14 @@ def _read_strix_cli_config() -> dict[str, str]:
     return {}
 
 
-def _write_strix_cli_config(env_vars: dict[str, str]) -> None:
+def _write_strix_cli_config(
+    env_vars: dict[str, str], *, remove_keys: tuple[str, ...] | list[str] = ()
+) -> None:
     """Safely update environment variables in ~/.strix/cli-config.json while preserving other sections."""
     full = _read_full_strix_cli_config()
     env = full.setdefault("env", {})
+    for rk in remove_keys:
+        env.pop(rk, None)
     env.update({k: str(v) for k, v in env_vars.items() if v is not None})
     _write_full_strix_cli_config(full)
 
@@ -1358,7 +1362,17 @@ def _finalize_run_lifecycle(
     segmented execution tracking so pauses, provider limits, and resume events
     reflect authentic active scan time without multi-hour wall-clock inflation.
     """
+    if (
+        run_entry.get("_finalized_status") == status
+        and run_entry.get("status") == status
+        and run_entry.get("end_time")
+        and (error is None or run_entry.get("error") == error)
+    ):
+        _sync_run_counters(run_entry)
+        return
+
     run_entry["status"] = status
+    run_entry["_finalized_status"] = status
     run_entry["end_time"] = _utc_now()
     ended_dt = datetime.fromisoformat(run_entry["end_time"])
     if ended_dt.tzinfo is None:
@@ -1499,9 +1513,15 @@ def _sync_run_counters(run_entry: dict[str, Any]) -> None:
             strix_vulns = []
 
     target_findings = (
-        strix_vulns
-        if (isinstance(strix_vulns, list) and strix_vulns)
-        else run_entry.get("findings", [])
+        run_entry["findings"]
+        if (
+            run_entry.get("_findings_authoritative") and isinstance(run_entry.get("findings"), list)
+        )
+        else (
+            strix_vulns
+            if (isinstance(strix_vulns, list) and strix_vulns)
+            else run_entry.get("findings", [])
+        )
     )
     counts = count_findings_by_verification_state(target_findings)
     run_entry["findings_discovered"] = counts["discovered"]
@@ -1618,9 +1638,109 @@ def _sync_run_counters(run_entry: dict[str, Any]) -> None:
         run_entry["stats"]["findings"] = len(target_findings)
 
 
+_EPHEMERAL_TUNNEL_SUFFIXES = (
+    ".trycloudflare.com",
+    ".ngrok-free.app",
+    ".ngrok-free.dev",
+    ".ngrok.io",
+    ".loca.lt",
+)
+
+
+def _heal_stale_ephemeral_tunnel_config() -> bool:
+    """Switch off dead ephemeral Kaggle/tunnel defaults in cli-config.json on startup.
+
+    Preserves live custom endpoints: only resets to native ``openrouter/free``
+    when the saved provider is ``cloud_hosted``/``custom*``, the URL uses an
+    ephemeral tunnel domain whose DNS fails to resolve, and native cloud
+    credentials are available.
+    """
+    full = _read_full_strix_cli_config()
+    env = full.get("env") if isinstance(full.get("env"), dict) else {}
+    saved_prov = str(env.get("STRIX_LLM_PROVIDER") or "").strip().lower()
+    saved_base = str(env.get("LLM_API_BASE") or env.get("OPENAI_BASE_URL") or "").strip()
+    if saved_prov not in ("cloud_hosted", "custom_cloud", "custom") or not saved_base:
+        return False
+
+    host = (urllib.parse.urlsplit(saved_base).hostname or "").strip().lower()
+    if not host or not any(host.endswith(suf) for suf in _EPHEMERAL_TUNNEL_SUFFIXES):
+        return False
+
+    try:
+        import socket
+
+        socket.getaddrinfo(host, None)
+        return False  # Tunnel host still resolves; keep user's active tunnel
+    except OSError:
+        pass
+
+    # Only fall back automatically if native cloud credentials exist
+    has_native = bool(
+        os.environ.get("OPENROUTER_API_KEY")
+        or os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("GROQ_API_KEY")
+        or env.get("OPENROUTER_API_KEY")
+        or env.get("GEMINI_API_KEY")
+        or env.get("GROQ_API_KEY")
+    )
+    if not has_native:
+        try:
+            from strix.llm.fallback_gateway import load_credentials_from_xlsx
+
+            has_native = bool(load_credentials_from_xlsx())
+        except Exception:
+            has_native = False
+    if not has_native:
+        return False
+
+    logger.warning(
+        "Detected unreachable ephemeral tunnel %s in cli-config.json; resetting active provider to openrouter/free for automatic fallback.",
+        host,
+    )
+    for k in ("LLM_API_BASE", "STRIX_LLM_API_BASE", "STRIX_API_TYPE"):
+        os.environ.pop(k, None)
+    _write_strix_cli_config(
+        {
+            "STRIX_LLM_PROVIDER": "openrouter",
+            "STRIX_LLM": f"openrouter/{DEFAULT_OPENROUTER_MODEL}",
+            "OPENAI_BASE_URL": "https://openrouter.ai/api/v1",
+            "OPENROUTER_API_BASE": "https://openrouter.ai/api/v1",
+        },
+        remove_keys=("LLM_API_BASE", "STRIX_LLM_API_BASE", "STRIX_API_TYPE"),
+    )
+    return True
+
+
 @asynccontextmanager
 async def _app_lifespan(app_instance: FastAPI):
     """Load persistent runs from disk and run safe Docker cleanup on server startup."""
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            _heal_stale_ephemeral_tunnel_config()
+        except Exception:
+            logger.debug("Startup stale-tunnel check skipped", exc_info=True)
+        try:
+            from strix.llm.fallback_gateway import get_fallback_gateway
+
+            cfg = _read_strix_cli_config()
+            init_prov = (
+                os.environ.get("STRIX_LLM_PROVIDER")
+                or cfg.get("STRIX_LLM_PROVIDER")
+                or "openrouter"
+            )
+            init_model = (
+                os.environ.get("STRIX_LLM")
+                or cfg.get("STRIX_LLM")
+                or f"openrouter/{DEFAULT_OPENROUTER_MODEL}"
+            )
+            get_fallback_gateway().configure(
+                primary_provider=init_prov,
+                primary_model=init_model,
+                load_xlsx=True,
+                verify_metadata=False,
+            )
+        except Exception:
+            logger.debug("Startup fallback gateway initialization skipped", exc_info=True)
     _load_runs_from_disk()
     try:
         from strix.runtime.docker_cleanup import reap_orphaned_containers_async
@@ -1821,7 +1941,7 @@ async def system_readiness(
     authorization: str | None = Header(None, alias="Authorization"),
 ):
     """Runtime readiness preflight check for Docker, AI providers, and environment prerequisites."""
-    from strix.core.runtime_credentials import get_runtime_credential, get_runtime_model
+    from strix.core.runtime_credentials import get_runtime_model
 
     req_key = x_openrouter_api_key or x_google_api_key or api_key
     if not req_key and authorization and authorization.startswith("Bearer "):
@@ -1830,13 +1950,12 @@ async def system_readiness(
     eff_provider = (
         (provider or os.environ.get("STRIX_LLM_PROVIDER") or "openrouter").lower().strip()
     )
-    eff_key = get_runtime_credential(eff_provider, override_key=req_key)
     eff_model = get_runtime_model(eff_provider, override_model=model)
 
     return check_runtime_readiness(
         provider=eff_provider,
         model=eff_model,
-        api_key=eff_key,
+        api_key=req_key,
         image=image,
     )
 
@@ -2009,6 +2128,38 @@ async def validate_openrouter_provider(
         )
 
 
+@app.post("/providers/groq/validate")
+async def validate_groq_provider(
+    request: Request,
+    body: dict[str, Any] | None = None,
+    x_groq_api_key: str | None = Header(None, alias="X-Groq-API-Key"),
+    user: dict[str, Any] = Depends(require_operator),
+):
+    """Validate runtime Groq Cloud API key in-memory without disk persistence."""
+    from strix.core.runtime_credentials import get_runtime_credential, set_runtime_credential
+    from strix.llm.provider_validation import validate_groq_credential
+
+    api_key = (
+        x_groq_api_key
+        or (body.get("api_key") if body else None)
+        or get_runtime_credential("groq")
+        or os.environ.get("GROQ_API_KEY")
+        or _read_strix_cli_config().get("GROQ_API_KEY")
+    )
+    if not api_key:
+        return {
+            "status": "not_configured",
+            "message": "No Groq API key provided",
+            "valid": False,
+            "catalogue_count": 0,
+            "models": [],
+        }
+    res = validate_groq_credential(api_key)
+    if isinstance(res, dict) and res.get("valid"):
+        set_runtime_credential("groq", api_key)
+    return res
+
+
 @app.post("/providers/anthropic/validate", response_model=AnthropicValidateResponse)
 async def validate_anthropic_provider(
     request: Request,
@@ -2136,6 +2287,47 @@ async def list_provider_models(provider: str):
 
         return fetch_openrouter_models(api_key=key, include_paid=True)
 
+    if prov == "groq":
+        from strix.llm.provider_validation import validate_groq_credential
+
+        res = validate_groq_credential(api_key=key or "")
+        if isinstance(res, dict) and res.get("models"):
+            return res["models"]
+        return [
+            DiscoveredModelInfo(
+                id="llama-3.3-70b-versatile",
+                name="Llama 3.3 70B Versatile (Groq Free Tier)",
+                provider="groq",
+                pricing_status="free",
+                free=True,
+                context_length=131072,
+            ),
+            DiscoveredModelInfo(
+                id="openai/gpt-oss-120b",
+                name="GPT-OSS 120B (Groq Free Tier)",
+                provider="groq",
+                pricing_status="free",
+                free=True,
+                context_length=131072,
+            ),
+            DiscoveredModelInfo(
+                id="qwen/qwen3-32b",
+                name="Qwen 3 32B (Groq Free Tier)",
+                provider="groq",
+                pricing_status="free",
+                free=True,
+                context_length=131072,
+            ),
+            DiscoveredModelInfo(
+                id="openai/gpt-oss-20b",
+                name="GPT-OSS 20B (Groq Free Tier)",
+                provider="groq",
+                pricing_status="free",
+                free=True,
+                context_length=131072,
+            ),
+        ]
+
     if prov == "anthropic":
         from strix.llm.provider_validation import validate_anthropic_credential
 
@@ -2243,24 +2435,40 @@ async def list_provider_models(provider: str):
             ]
         return [
             DiscoveredModelInfo(
-                id="gemini-2.0-flash",
-                name="Gemini 2.0 Flash (Fast)",
+                id="gemini-flash-latest",
+                name="Gemini Flash Latest (Free Tier Verified)",
                 provider="google",
                 pricing_status="free",
                 free=True,
                 context_length=1048576,
             ),
             DiscoveredModelInfo(
-                id="gemini-1.5-pro",
-                name="Gemini 1.5 Pro (Flagship)",
+                id="gemini-3.5-flash-lite",
+                name="Gemini 3.5 Flash-Lite (Free Tier)",
                 provider="google",
-                pricing_status="paid",
-                free=False,
-                context_length=2097152,
+                pricing_status="free",
+                free=True,
+                context_length=1048576,
             ),
             DiscoveredModelInfo(
-                id="gemini-1.5-flash",
-                name="Gemini 1.5 Flash",
+                id="gemini-3.8-flash",
+                name="Gemini 3.8 Flash (Free Tier)",
+                provider="google",
+                pricing_status="free",
+                free=True,
+                context_length=1048576,
+            ),
+            DiscoveredModelInfo(
+                id="gemini-3.1-flash-lite",
+                name="Gemini 3.1 Flash-Lite (Free Tier)",
+                provider="google",
+                pricing_status="free",
+                free=True,
+                context_length=1048576,
+            ),
+            DiscoveredModelInfo(
+                id="gemini-4-hydrogen",
+                name="Gemini 4 Hydrogen (Free Tier)",
                 provider="google",
                 pricing_status="free",
                 free=True,
@@ -2429,6 +2637,18 @@ async def update_llm_settings(
             os.environ["GEMINI_API_KEY"] = api_key
             os.environ["LLM_API_KEY"] = api_key
 
+    elif provider == "groq":
+        m_name = raw_model if raw_model.startswith("groq/") else f"groq/{raw_model}"
+        env_updates["STRIX_LLM_PROVIDER"] = "groq"
+        env_updates["STRIX_LLM"] = m_name
+        os.environ["STRIX_LLM_PROVIDER"] = "groq"
+        os.environ["STRIX_LLM"] = m_name
+        if api_key:
+            env_updates["GROQ_API_KEY"] = api_key
+            env_updates["LLM_API_KEY"] = api_key
+            os.environ["GROQ_API_KEY"] = api_key
+            os.environ["LLM_API_KEY"] = api_key
+
     elif provider == "ollama":
         m_name = raw_model if raw_model.startswith("ollama/") else f"ollama/{raw_model}"
         base = api_base or "http://127.0.0.1:11434"
@@ -2480,7 +2700,20 @@ async def update_llm_settings(
             os.environ["OPENAI_API_KEY"] = "none"
             os.environ["LLM_API_KEY"] = "none"
 
-    _write_strix_cli_config(env_updates)
+    # Clear stale custom/tunnel API base variables when switching to native cloud providers
+    stale_keys: tuple[str, ...] = ()
+    if provider in ("openrouter", "groq", "google", "anthropic"):
+        stale_keys = ("LLM_API_BASE", "STRIX_LLM_API_BASE", "STRIX_API_TYPE")
+        if provider in ("groq", "google", "anthropic"):
+            stale_keys = (*stale_keys, "OPENAI_BASE_URL", "OPENROUTER_API_BASE")
+        for sk in stale_keys:
+            os.environ.pop(sk, None)
+    elif provider == "openai":
+        stale_keys = ("LLM_API_BASE", "STRIX_LLM_API_BASE", "OPENROUTER_API_BASE", "STRIX_API_TYPE")
+        for sk in stale_keys:
+            os.environ.pop(sk, None)
+
+    _write_strix_cli_config(env_updates, remove_keys=stale_keys)
     return {
         "status": "ok",
         "message": f"LLM configuration updated successfully for provider {provider}",
@@ -4017,6 +4250,63 @@ def _sync_engine_candidates(engine, candidate_map: dict[str, Any]) -> list[dict[
     return merged
 
 
+def _autofinalize_completed_run_at_limit(
+    run_entry: dict[str, Any],
+    *,
+    run_id: str,
+    target_run_dir: Path,
+    u_dir: Path | None,
+    current_turn: int,
+    max_turns: int,
+    candidates_identified: int,
+    candidates_investigated: int,
+    pivots_count: int,
+    findings: list[dict[str, Any]],
+    verified_count: int,
+    engine: Any,
+) -> None:
+    """Persist final deterministic report cleanly when all work finished before turn limit."""
+    _sync_run_counters(run_entry)
+    report_md = _generate_markdown_report(run_entry)
+    (target_run_dir / "penetration_test_report.md").write_text(report_md, encoding="utf-8")
+    if u_dir and u_dir.is_dir() and u_dir != target_run_dir:
+        with contextlib.suppress(Exception):
+            (u_dir / "penetration_test_report.md").write_text(report_md, encoding="utf-8")
+    run_entry["status"] = "completed"
+    run_entry["report_status"] = "completed_report_persisted"
+    run_entry["final_report"] = report_md[:2000]
+    run_entry["error"] = None
+    run_entry["progress"] = {
+        "phase": "Completed (Report Generated)",
+        "phase_index": 5,
+        "percent": 100,
+        "current": min(current_turn, max_turns),
+        "total": max_turns,
+        "candidates_identified": candidates_identified,
+        "candidates_investigated": candidates_investigated,
+        "pivots": pivots_count,
+        "run_id": run_id,
+        "start_time": run_entry.get("start_time"),
+        "duration_seconds": run_entry.get("duration_seconds"),
+    }
+    run_entry.setdefault("events", []).append(
+        {
+            "timestamp": _utc_now(),
+            "event": "AUTONOMOUS_REPORT_AUTO_FINALIZED",
+            "message": (
+                f"All required assessment work completed at {max_turns}-turn limit; "
+                f"final report generated deterministically ({len(findings)} finding(s), "
+                f"{verified_count} verified)."
+            ),
+        }
+    )
+    engine.log(
+        "COMPLETE",
+        "All assessment work complete at turn limit; final penetration test report persisted.",
+    )
+    _finalize_run_lifecycle(run_entry, status="completed")
+
+
 def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
     """Background worker executing the assessment workflow."""
     global _CURRENT_ACTIVE_RUN_ID
@@ -4520,7 +4810,11 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                     "OPENROUTER_API_KEY"
                 ):
                     provider = "openrouter"
-                elif (runtime_key and runtime_key.startswith("AIza")) or cli_cfg.get(
+                elif (runtime_key and runtime_key.startswith("gsk_")) or cli_cfg.get(
+                    "GROQ_API_KEY"
+                ):
+                    provider = "groq"
+                elif (runtime_key and runtime_key.startswith(("AIza", "AQ."))) or cli_cfg.get(
                     "GEMINI_API_KEY"
                 ):
                     provider = "google"
@@ -4542,6 +4836,15 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                 or getattr(req, "assessor_model", None)
                 or get_runtime_model(provider)
             )
+            if (
+                raw_model
+                and provider in ("openrouter", "groq", "google", "anthropic")
+                and any(
+                    marker in raw_model.lower()
+                    for marker in ("kaggle-model", "custom-model", "qwen2.5:1.5b")
+                )
+            ):
+                raw_model = None
             if not raw_model:
                 if provider == "openrouter":
                     raw_model = DEFAULT_OPENROUTER_MODEL
@@ -4550,7 +4853,9 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                 elif provider == "openai":
                     raw_model = "gpt-4o-mini"
                 elif provider == "google":
-                    raw_model = "gemini-2.0-flash"
+                    raw_model = "gemini-flash-latest"
+                elif provider == "groq":
+                    raw_model = "openai/gpt-oss-120b"
                 elif provider == "ollama":
                     raw_model = "qwen2.5:1.5b"
                 else:
@@ -4582,15 +4887,19 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                     sub_env["OPENAI_API_KEY"] = key
                     sub_env["LLM_API_KEY"] = key
             elif provider == "google":
-                m_name = (
-                    raw_model
-                    if (raw_model.startswith("google/") or raw_model.startswith("gemini/"))
-                    else f"google/{raw_model}"
-                )
+                bare_gem = raw_model.removeprefix("google/").removeprefix("gemini/")
+                m_name = f"gemini/{bare_gem}"
                 sub_env["STRIX_LLM_PROVIDER"] = "google"
                 sub_env["STRIX_LLM"] = m_name
                 if key:
                     sub_env["GEMINI_API_KEY"] = key
+                    sub_env["LLM_API_KEY"] = key
+            elif provider == "groq":
+                m_name = raw_model if raw_model.startswith("groq/") else f"groq/{raw_model}"
+                sub_env["STRIX_LLM_PROVIDER"] = "groq"
+                sub_env["STRIX_LLM"] = m_name
+                if key:
+                    sub_env["GROQ_API_KEY"] = key
                     sub_env["LLM_API_KEY"] = key
             elif provider == "ollama":
                 m_name = raw_model if raw_model.startswith("ollama/") else f"ollama/{raw_model}"
@@ -4686,6 +4995,16 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
             sub_env["STRIX_GAP2_THRESHOLD"] = str(max_k)
             sub_env["STRIX_GAP1_ENABLED"] = "1"
             sub_env["STRIX_GAP2_ENABLED"] = "1"
+            # Never leak a stale custom/tunnel LLM_API_BASE from previous runs into native cloud providers
+            if provider in ("openrouter", "groq", "google", "anthropic", "openai"):
+                for _stale_base in ("LLM_API_BASE", "STRIX_LLM_API_BASE", "STRIX_API_TYPE"):
+                    sub_env.pop(_stale_base, None)
+                if provider in ("groq", "google", "anthropic"):
+                    sub_env.pop("OPENAI_BASE_URL", None)
+                    sub_env.pop("OPENROUTER_API_BASE", None)
+                elif provider == "openai":
+                    sub_env.pop("OPENROUTER_API_BASE", None)
+
             # Propagate the operator's saved CLI provider settings into the
             # worker. Without this, a dashboard-launched run silently ignored
             # LLM_EXTRA_BODY (num_ctx), extra headers, tool-choice mode and
@@ -4697,9 +5016,6 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                 "STRIX_CONTEXT_FALLBACK_TOKENS",
                 "STRIX_REASONING_EFFORT",
                 "LLM_TIMEOUT",
-                "STRIX_API_TYPE",
-                "OPENAI_BASE_URL",
-                "LLM_API_BASE",
                 "LLM_API_KEY",
                 "OPENAI_API_KEY",
                 "OPENROUTER_API_BASE",
@@ -4707,10 +5023,37 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                 "ANTHROPIC_API_BASE",
                 "ANTHROPIC_API_KEY",
                 "GEMINI_API_KEY",
+                "GROQ_API_KEY",
+                "STRIX_FREE_ONLY",
+                "STRIX_AUTO_FALLBACK",
+                "STRIX_RESOURCE_EFFICIENT",
+                "STRIX_MAX_ACTIVE_SUBAGENTS",
+                "STRIX_MAX_CONCURRENT_LLM_CALLS",
+                "STRIX_LLM_MAX_CONCURRENT",
+                "STRIX_GROQ_UNVERIFIED_MAX_INPUT_TOKENS",
+                "STRIX_ALLOW_MULTI_ACCOUNT_FALLBACK",
+                "AI_VAPT_API_KEYS_XLSX",
             )
+            if provider in ("cloud_hosted", "custom_cloud", "custom", "ollama", "openai"):
+                _CLI_ENV_KEYS = (
+                    *_CLI_ENV_KEYS,
+                    "STRIX_API_TYPE",
+                    "OPENAI_BASE_URL",
+                    "LLM_API_BASE",
+                )
             for _ck in _CLI_ENV_KEYS:
                 if cli_cfg.get(_ck) and _ck not in sub_env:
                     sub_env[_ck] = str(cli_cfg[_ck])
+            for _env_fwd in (
+                "STRIX_RESOURCE_EFFICIENT",
+                "STRIX_MAX_ACTIVE_SUBAGENTS",
+                "STRIX_MAX_CONCURRENT_LLM_CALLS",
+                "STRIX_LLM_MAX_CONCURRENT",
+                "STRIX_GROQ_UNVERIFIED_MAX_INPUT_TOKENS",
+                "STRIX_ALLOW_MULTI_ACCOUNT_FALLBACK",
+            ):
+                if os.environ.get(_env_fwd) and _env_fwd not in sub_env:
+                    sub_env[_env_fwd] = os.environ[_env_fwd]
             if cli_cfg.get("LLM_EXTRA_BODY") and "LLM_EXTRA_BODY" not in os.environ:
                 sub_env["LLM_EXTRA_BODY"] = str(cli_cfg["LLM_EXTRA_BODY"])
 
@@ -4824,7 +5167,7 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                         else (run_entry.get("active_agent") or "Root Agent")
                     )
                     agent_turns[name] = max(agent_turns.get(name, 0), t_val)
-                    current_turn = max(current_turn, t_val)
+                    current_turn = max(1, sum(agent_turns.values()))
                     run_entry["turns_consumed"] = current_turn
                     run_entry["last_progress_at"] = _utc_now()
                     return current_turn
@@ -4936,6 +5279,7 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
             # many of those we have consumed so progress detection works for
             # both log formats without ever counting bookkeeping tools.
             seen_tool_telemetry = 0
+            api_attempts = 0
             log_file_pos = 0
             u_dir = None
             candidates_investigated = 0
@@ -4944,7 +5288,7 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
 
             def _sync_telemetry(final_sync: bool = False):
                 nonlocal underlying_run_name, u_dir, log_file_pos
-                nonlocal seen_tool_telemetry
+                nonlocal seen_tool_telemetry, api_attempts
                 nonlocal current_turn, candidates_investigated, pivots_count, candidates_identified
                 nonlocal productive_turns, last_progress_time
 
@@ -4998,6 +5342,23 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                             last_progress_time = time.time()
                     except Exception:
                         pass
+                    if isinstance(ed, dict):
+                        api_sum = ed.get("api_requests_summary")
+                        if isinstance(api_sum, dict) and api_sum.get("total_attempts", 0) > 0:
+                            run_entry["api_requests_summary"] = api_sum
+                            api_attempts = max(api_attempts, int(api_sum.get("total_attempts", 0)))
+                        elif isinstance(ed.get("llm_requests"), list) and ed["llm_requests"]:
+                            api_attempts = max(api_attempts, len(ed["llm_requests"]))
+                        if isinstance(ed.get("provider_switches"), list):
+                            run_entry["provider_switches"] = ed["provider_switches"]
+                        if isinstance(ed.get("fallback_stats"), dict):
+                            run_entry["fallback_stats"] = ed["fallback_stats"]
+                        elif isinstance(ed.get("provider_gateway"), dict):
+                            run_entry["fallback_stats"] = ed["provider_gateway"]
+                        if ed.get("active_provider"):
+                            run_entry["active_provider"] = ed["active_provider"]
+                        if ed.get("active_model"):
+                            run_entry["active_model"] = ed["active_model"]
 
                 # 2. Tail strix.log. At final sync after process exit, re-read
                 # the whole file: late writes may have arrived after the last
@@ -5362,6 +5723,7 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                     "percent": calc_pct,
                     "current": current_turn,
                     "total": max_turns,
+                    "api_attempts": api_attempts,
                     "candidate": f"Autonomous Multi-Agent Turn {current_turn}",
                     "candidates_identified": candidates_identified,
                     "candidates_investigated": candidates_investigated,
@@ -5385,6 +5747,7 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                 }
                 run_entry["stats"] = {
                     "attempts": current_turn,
+                    "api_attempts": api_attempts,
                     "pivots": pivots_count,
                     "findings": len(run_entry.get("findings", [])),
                 }
@@ -5571,6 +5934,23 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                 and execution_evidence["has_security_execution"]
             )
 
+            u_status = str((u_run_data or {}).get("status") or "").strip().lower()
+            u_exit_reason = (
+                str((u_run_data or {}).get("scan_ended_exit_reason") or "").strip().lower()
+            )
+            is_full_engine_record = isinstance(u_run_data, dict) and any(
+                k in u_run_data for k in ("run_id", "api_requests_summary", "llm_usage")
+            )
+            u_is_provider_blocked = (
+                u_status in ("provider_blocked", "paused_provider_limit")
+                or u_exit_reason == "rate_limited"
+            )
+            u_is_turn_limit = (
+                turn_limit_reached
+                or u_status == "paused_execution_limit"
+                or u_exit_reason == "turn_limit_reached"
+            )
+
             if timed_out:
                 proc_failed = True
                 exit_interp = "wall_clock_timeout"
@@ -5585,11 +5965,21 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                     f"Assessment stopped: the model made no real security-tool progress "
                     f"for {stall_min} minutes. No findings were inferred from bookkeeping calls."
                 )
-            elif turn_limit_reached:
+            elif u_is_provider_blocked:
+                # Resumable provider pause MUST NOT be masked by ret_code == 1!
                 proc_failed = False
+                run_entry["status"] = "provider_blocked"
+                exit_interp = "provider_blocked"
+                run_entry["exit_code_interpretation"] = exit_interp
+                engine_prov_err = (u_run_data or {}).get("provider_error")
+                if isinstance(engine_prov_err, str) and engine_prov_err.strip():
+                    run_entry["provider_error"] = engine_prov_err.strip()
+            elif turn_limit_reached or (u_is_turn_limit and not report_exists):
+                proc_failed = False
+                turn_limit_reached = True
                 exit_interp = "turn_limit_reached"
                 run_entry["exit_code_interpretation"] = exit_interp
-            elif ret_code == 1:
+            elif ret_code == 1 and not is_full_engine_record:
                 proc_failed = True
                 error_msg = _extract_clean_error(
                     stderr_lines,
@@ -5611,8 +6001,6 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                     fallback=f"Scan completed without generating execution metadata (run.json missing, exit code {ret_code})",
                 )
             else:
-                u_status = (u_run_data or {}).get("status")
-                u_exit_reason = (u_run_data or {}).get("scan_ended_exit_reason")
                 engine_failure = engine_terminal_failure(u_run_data)
                 if engine_failure:
                     # The engine actually failed. Harvested findings stay as a
@@ -5626,9 +6014,7 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                         last_stdout_lines,
                         fallback=f"Scan engine ended with status '{engine_failure}'{reason_str} before completing",
                     )
-                elif (
-                    u_status and u_status != "completed" and not report_exists and not sarif_exists
-                ):
+                elif u_status and u_status not in ("completed", "partial") and not report_exists:
                     proc_failed = True
                     reason_str = f" (exit reason: {u_exit_reason})" if u_exit_reason else ""
                     error_msg = _extract_clean_error(
@@ -5678,6 +6064,7 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
 
             findings = []
             seen_finding_keys = set()
+            seen_finding_ids = set()
             if u_dir and u_dir.exists():
                 u_vuln = u_dir / "vulnerabilities.json"
                 if u_vuln.exists():
@@ -5713,9 +6100,13 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                                         loc_val.lower(),
                                         str(param_val).lower() if param_val else "",
                                     )
-                                    if dedup_key in seen_finding_keys:
+                                    if dedup_key in seen_finding_keys or (
+                                        sv_id and sv_id in seen_finding_ids
+                                    ):
                                         continue
                                     seen_finding_keys.add(dedup_key)
+                                    if sv_id:
+                                        seen_finding_ids.add(sv_id)
 
                                     raw_cvss = (
                                         sv.get("cvss_score")
@@ -5836,9 +6227,13 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                                     f_title = msg_txt.split("\n")[0].strip() if msg_txt else r_id
                                     f_target = strix_info.get("target") or target_url
                                     d_key = (f_title.lower(), f_target.lower(), "")
-                                    if d_key in seen_finding_keys:
+                                    if d_key in seen_finding_keys or (
+                                        r_id and r_id in seen_finding_ids
+                                    ):
                                         continue
                                     seen_finding_keys.add(d_key)
+                                    if r_id:
+                                        seen_finding_ids.add(r_id)
                                     f_sev = str(strix_info.get("severity", "MEDIUM")).upper()
                                     try:
                                         f_cvss = float(strix_info.get("cvss", 6.0))
@@ -5971,16 +6366,54 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                 )
                 run_entry["error"] = run_entry["provider_error"]
 
-            # Reconcile uninvestigated candidates as NOT_TESTED
+            # Reconcile uninvestigated candidates and open coverage/subagent work
             untested_count = 0
             for cand in run_entry.get("candidates", []):
-                if cand.get("state") in ("PENDING", None) or (
+                if cand.get("state") in ("PENDING", "DISCOVERED", "ATTEMPTING", None) or (
                     cand.get("attempts", 0) == 0
-                    and cand.get("state") not in ("VALIDATED", "ABANDONED")
+                    and cand.get("state")
+                    not in ("VALIDATED", "RULED_OUT", "ABANDONED", "BLOCKED", "INCONCLUSIVE")
                 ):
-                    cand["state"] = "NOT_TESTED"
-                    cand["status"] = "NOT_TESTED"
+                    if cand.get("state") in ("PENDING", "DISCOVERED", None):
+                        cand["state"] = "NOT_TESTED"
+                        cand["status"] = "NOT_TESTED"
                     untested_count += 1
+
+            open_coverage_gaps = 0
+            unfinished_subagents = 0
+            if u_dir and u_dir.is_dir():
+                cov_p = u_dir / "coverage.json"
+                if not cov_p.is_file() and (u_dir / ".state" / "coverage.json").is_file():
+                    cov_p = u_dir / ".state" / "coverage.json"
+                if cov_p.is_file():
+                    try:
+                        cdata = json.loads(cov_p.read_text(encoding="utf-8"))
+                        c_entries = (
+                            cdata.get("entries", [])
+                            if isinstance(cdata, dict) and isinstance(cdata.get("entries"), list)
+                            else (list(cdata.values()) if isinstance(cdata, dict) else [])
+                        )
+                        open_coverage_gaps = sum(
+                            1
+                            for c_item in c_entries
+                            if isinstance(c_item, dict)
+                            and str(c_item.get("outcome", "")).lower() == "needs_follow_up"
+                        )
+                    except Exception:
+                        pass
+                ag_p = u_dir / ".state" / "agents.json"
+                if ag_p.is_file():
+                    try:
+                        adata = json.loads(ag_p.read_text(encoding="utf-8"))
+                        a_statuses = adata.get("statuses", {}) or {}
+                        a_parents = adata.get("parent_of", {}) or {}
+                        unfinished_subagents = sum(
+                            1
+                            for aid, st in a_statuses.items()
+                            if a_parents.get(aid) is not None and st in ("running", "waiting")
+                        )
+                    except Exception:
+                        pass
 
             candidates_dispatched = len(run_entry.get("candidates", []))
             candidates_investigated = sum(
@@ -6015,6 +6448,12 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
             }
 
             run_entry["findings"] = findings
+            run_entry["_findings_authoritative"] = True
+            verified_count = sum(
+                1
+                for f in findings
+                if f.get("verification_state") == "verified" or f.get("verified") is True
+            )
             run_entry["scan_matrix"] = _reconcile_scan_matrix(
                 run_entry.get("scan_matrix", []), findings, run_data=run_entry
             )
@@ -6033,11 +6472,14 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
 
             if run_entry.get("status") == "provider_blocked" or is_quota_error:
                 run_entry["status"] = "paused_provider_limit"
-                run_entry["provider_error"] = (
-                    "Provider rate-limit / daily quota exhausted (HTTP 429). "
+                default_prov_err = (
+                    "All compatible AI providers temporarily exhausted or unavailable. "
                     "Completed reconnaissance and investigations are preserved. "
                     f"Resume this assessment with an alternative provider or model via POST /runs/{run_id}/resume."
                 )
+                existing_pe = run_entry.get("provider_error")
+                if not (isinstance(existing_pe, str) and existing_pe.strip()):
+                    run_entry["provider_error"] = default_prov_err
                 run_entry["error"] = run_entry["provider_error"]
                 run_entry["report_status"] = (
                     "partial_report_harvested" if findings else "no_findings"
@@ -6069,38 +6511,68 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                 _finalize_run_lifecycle(
                     run_entry, status="paused_provider_limit", error=run_entry["provider_error"]
                 )
-            elif turn_limit_reached and not report_exists and untested_count > 0:
-                run_entry["status"] = "paused_execution_limit"
-                limit_msg = (
-                    f"Configured turn budget of {max_turns} turns reached with {untested_count} "
-                    f"candidate(s) remaining. Harvested {len(findings)} confirmed finding(s)."
+            elif turn_limit_reached and not report_exists:
+                work_complete = (
+                    untested_count == 0
+                    and open_coverage_gaps == 0
+                    and unfinished_subagents == 0
+                    and candidates_dispatched > 0
+                    and not insufficient_execution
                 )
-                run_entry["error"] = limit_msg
-                run_entry["report_status"] = (
-                    "partial_report_harvested" if findings else "no_findings"
-                )
-                run_entry["progress"] = {
-                    "phase": f"Execution Limit Reached ({max_turns} Turns)",
-                    "phase_index": 4,
-                    "percent": 90,
-                    "current": min(current_turn, max_turns),
-                    "total": max_turns,
-                    "candidates_identified": candidates_identified,
-                    "candidates_investigated": candidates_investigated,
-                    "pivots": pivots_count,
-                    "run_id": run_id,
-                    "start_time": run_entry.get("start_time"),
-                    "duration_seconds": run_entry.get("duration_seconds"),
-                }
-                run_entry["events"].append(
-                    {
-                        "timestamp": _utc_now(),
-                        "event": "RUN_PAUSED_EXECUTION_LIMIT",
-                        "message": limit_msg,
+                if work_complete:
+                    _autofinalize_completed_run_at_limit(
+                        run_entry,
+                        run_id=run_id,
+                        target_run_dir=target_run_dir,
+                        u_dir=u_dir,
+                        current_turn=current_turn,
+                        max_turns=max_turns,
+                        candidates_identified=candidates_identified,
+                        candidates_investigated=candidates_investigated,
+                        pivots_count=pivots_count,
+                        findings=findings,
+                        verified_count=verified_count,
+                        engine=engine,
+                    )
+                    report_exists = True
+                else:
+                    run_entry["status"] = "paused_execution_limit"
+                    limit_msg = (
+                        f"Configured turn budget of {max_turns} turns reached with {untested_count} "
+                        f"candidate(s) and {open_coverage_gaps} open coverage gap(s) remaining. "
+                        f"Harvested {len(findings)} finding(s) ({verified_count} verified)."
+                    )
+                    run_entry["error"] = limit_msg
+                    run_entry["report_status"] = (
+                        "partial_report_harvested" if findings else "no_findings"
+                    )
+                    run_entry["progress"] = {
+                        "phase": f"Execution Limit Reached ({max_turns} Turns)",
+                        "phase_index": 4,
+                        "percent": 90,
+                        "current": min(current_turn, max_turns),
+                        "total": max_turns,
+                        "candidates_identified": candidates_identified,
+                        "candidates_investigated": candidates_investigated,
+                        "pivots": pivots_count,
+                        "run_id": run_id,
+                        "start_time": run_entry.get("start_time"),
+                        "duration_seconds": run_entry.get("duration_seconds"),
                     }
-                )
-                engine.log("WARN", f"Autonomous assessment paused at execution limit: {limit_msg}")
-                _finalize_run_lifecycle(run_entry, status="paused_execution_limit", error=limit_msg)
+                    run_entry["events"].append(
+                        {
+                            "timestamp": _utc_now(),
+                            "event": "RUN_PAUSED_EXECUTION_LIMIT",
+                            "message": limit_msg,
+                        }
+                    )
+                    engine.log(
+                        "WARN",
+                        f"Autonomous assessment paused at execution limit: {limit_msg}",
+                    )
+                    _finalize_run_lifecycle(
+                        run_entry, status="paused_execution_limit", error=limit_msg
+                    )
             elif proc_failed:
                 clean_err_lower = (error_msg or "").lower()
                 is_infra = any(
@@ -6202,12 +6674,36 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                     )
                     engine.log("FAIL", no_exec_msg)
                     _finalize_run_lifecycle(run_entry, status="failed", error=no_exec_msg)
-                elif untested_cands > 0 and len(run_entry.get("candidates", [])) > 0:
+                elif (untested_cands > 0 and len(run_entry.get("candidates", [])) > 0) or (
+                    isinstance(u_run_data, dict)
+                    and (
+                        str(u_run_data.get("status") or "").strip().lower() == "partial"
+                        or (
+                            any(
+                                k in u_run_data
+                                for k in ("run_id", "api_requests_summary", "llm_usage")
+                            )
+                            and (
+                                not report_exists
+                                or not isinstance(u_run_data.get("scan_results"), dict)
+                            )
+                        )
+                    )
+                ):
                     run_entry["status"] = "partial"
                     run_entry["error"] = None
                     run_entry["progress_percent"] = 85
+                    partial_reason = (
+                        f"{untested_cands} untested candidate(s) remain"
+                        if untested_cands > 0
+                        else "final executive report not persisted"
+                    )
                     run_entry["progress"] = {
-                        "phase": f"Assessment Partial — {untested_cands} Untested Candidates Remain",
+                        "phase": (
+                            f"Assessment Partial — {untested_cands} Untested Candidates Remain"
+                            if untested_cands > 0
+                            else "Assessment Partial — Final Report Missing"
+                        ),
                         "phase_index": 4,
                         "percent": 85,
                         "current": min(current_turn, max_turns),
@@ -6224,7 +6720,7 @@ def _execute_run_worker(run_id: str, req: RunRequest, runtime_key: str | None):
                         {
                             "timestamp": _utc_now(),
                             "event": "RUN_PARTIAL",
-                            "message": f"Assessment completed partially with {untested_cands} untested candidate(s). Found {len(findings)} confirmed finding(s).",
+                            "message": f"Assessment completed partially ({partial_reason}). Found {len(findings)} confirmed finding(s).",
                         }
                     )
                     _finalize_run_lifecycle(run_entry, status="partial")
@@ -7018,6 +7514,7 @@ async def create_run(
     req: RunRequest,
     background_tasks: BackgroundTasks,
     x_google_api_key: str | None = Header(None, alias="X-Google-API-Key"),
+    x_groq_api_key: str | None = Header(None, alias="X-Groq-API-Key"),
     x_openrouter_api_key: str | None = Header(None, alias="X-OpenRouter-API-Key"),
     x_anthropic_api_key: str | None = Header(None, alias="X-Anthropic-API-Key"),
     x_openai_api_key: str | None = Header(None, alias="X-OpenAI-API-Key"),
@@ -7115,6 +7612,7 @@ async def create_run(
         x_anthropic_api_key
         or x_openai_api_key
         or x_google_api_key
+        or x_groq_api_key
         or x_openrouter_api_key
         or req.api_key
         or req.assessor_api_key
@@ -7126,7 +7624,14 @@ async def create_run(
         req.model
         or req.assessor_model
         or get_runtime_model(configured_provider)
-        or cli_cfg.get("STRIX_LLM")
+        or (
+            cli_cfg.get("STRIX_LLM")
+            if (
+                not cli_cfg.get("STRIX_LLM_PROVIDER")
+                or cli_cfg.get("STRIX_LLM_PROVIDER") == configured_provider
+            )
+            else None
+        )
         or DEFAULT_OPENROUTER_MODEL
     )
 
@@ -7150,8 +7655,23 @@ async def create_run(
         or os.environ.get("ANTHROPIC_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
         or os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("GROQ_API_KEY")
     )
     if (
+        req.mode == "autonomous"
+        and configured_provider == "groq"
+        and key_for_check
+        and "placeholder" not in key_for_check.lower()
+    ):
+        from strix.llm.provider_validation import validate_groq_credential
+
+        val_groq = validate_groq_credential(key_for_check)
+        if isinstance(val_groq, dict) and not val_groq.get("valid"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Groq preflight check failed: {val_groq.get('message')}",
+            )
+    elif (
         req.mode == "autonomous"
         and configured_provider == "openrouter"
         and key_for_check
@@ -7162,10 +7682,37 @@ async def create_run(
 
         val = validate_openrouter_credential(key_for_check)
         if not val.valid:
-            raise HTTPException(
-                status_code=400,
-                detail=f"OpenRouter preflight check failed: {val.message}",
-            )
+            explicit_key = bool(x_openrouter_api_key or req.api_key or req.assessor_api_key)
+            recovered_xlsx_key: str | None = None
+            if not explicit_key and not os.environ.get("PYTEST_CURRENT_TEST"):
+                from strix.llm.fallback_gateway import load_credentials_from_xlsx
+
+                for xc in load_credentials_from_xlsx():
+                    if (
+                        xc.provider == "openrouter"
+                        and validate_openrouter_credential(xc.secret).valid
+                    ):
+                        recovered_xlsx_key = xc.secret
+                        break
+            if recovered_xlsx_key:
+                runtime_key = recovered_xlsx_key
+                set_runtime_credential(configured_provider, recovered_xlsx_key, configured_model)
+                logger.info(
+                    "Primary OpenRouter env/profile key unavailable (%s); promoted valid spreadsheet credential for launch.",
+                    val.status,
+                )
+            elif val.status == "quota_exceeded" and os.environ.get(
+                "STRIX_AUTO_FALLBACK", "1"
+            ).strip().lower() not in ("0", "false", "no", "off"):
+                logger.warning(
+                    "OpenRouter preflight quota exhausted; allowing launch for automatic fallback (%s)",
+                    val.message,
+                )
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"OpenRouter preflight check failed: {val.message}",
+                )
     elif configured_provider == "anthropic" and key_for_check:
         from strix.llm.provider_validation import validate_anthropic_credential
 
@@ -7447,21 +7994,63 @@ async def resume_run(
             detail=f"Run {run_id} is in status '{run.get('status')}' and cannot be resumed (must be one of {resumable_statuses}).",
         )
 
+    was_turn_limit_pause = run.get("status") == "paused_execution_limit"
     original_provider = run.get("provider", "unknown")
     original_model = run.get("model", "unknown")
+    active_fallback_prov = str(run.get("active_provider") or "").strip().lower()
+    active_fallback_mod = str(run.get("active_model") or "").strip()
+    if active_fallback_prov == "gemini":
+        active_fallback_prov = "google"
 
-    # Apply configuration updates
+    # Preserve active healthy provider across turn-limit pauses unless operator explicitly changes it
+    if was_turn_limit_pause and active_fallback_prov:
+        explicit_new_prov = req.provider.lower().strip() if (req and req.provider) else None
+        explicit_new_mod = req.model.strip() if (req and req.model) else None
+        if not explicit_new_prov or (
+            explicit_new_prov == str(original_provider).lower().strip()
+            and active_fallback_prov != explicit_new_prov
+            and not run.get("provider_error")
+        ):
+            run["provider"] = active_fallback_prov
+            run["assessor_provider"] = active_fallback_prov
+            if active_fallback_mod and (
+                not explicit_new_mod or explicit_new_mod == str(original_model).strip()
+            ):
+                clean_mod = (
+                    active_fallback_mod.removeprefix("gemini/")
+                    if active_fallback_prov == "google"
+                    else active_fallback_mod
+                )
+                run["model"] = clean_mod
+                run["assessor_model"] = clean_mod
+
+    # Apply explicit configuration updates
     if req:
-        if req.provider:
+        if req.provider and not (
+            was_turn_limit_pause
+            and active_fallback_prov
+            and req.provider.lower().strip() == str(original_provider).lower().strip()
+            and active_fallback_prov != req.provider.lower().strip()
+            and not run.get("provider_error")
+        ):
             new_prov = req.provider.lower().strip()
             run["provider"] = new_prov
             run["assessor_provider"] = new_prov
-        if req.model:
+        if req.model and not (
+            was_turn_limit_pause
+            and active_fallback_mod
+            and req.model.strip() == str(original_model).strip()
+            and active_fallback_prov != str(original_provider).lower().strip()
+            and not run.get("provider_error")
+        ):
             new_mod = req.model.strip()
             run["model"] = new_mod
             run["assessor_model"] = new_mod
         if req.max_turns:
             run["max_turns"] = req.max_turns
+        elif req.additional_turns:
+            base_turns = int(run.get("max_turns") or run.get("turns_consumed") or 50)
+            run["max_turns"] = base_turns + int(req.additional_turns)
         if req.api_base:
             set_runtime_base_url(run.get("provider", "custom"), req.api_base.strip())
         if req.api_key:
@@ -7652,6 +8241,8 @@ async def stream_run_events(
                 "aborted",
                 "partial",
                 "provider_blocked",
+                "paused_provider_limit",
+                "paused_execution_limit",
                 "interrupted",
             ):
                 seq += 1
@@ -7695,6 +8286,9 @@ async def get_run_report(
     run_dir = runs_base_dir() / run_id
     run = reconcile_all(run, run_dir=run_dir if run_dir.is_dir() else None)
     _sync_run_counters(run)
+    from strix.report.evidence import sanitize_run_for_export
+
+    run = sanitize_run_for_export(run)
 
     # 1. HTML Report
     if fmt == "html":
@@ -7715,7 +8309,7 @@ async def get_run_report(
         try:
             from strix.interface.viewer.report_pdf import generate_report_pdf
 
-            pdf_bytes = generate_report_pdf(run_dir)
+            pdf_bytes = generate_report_pdf(run_dir, run_data=run)
             headers = {}
             if download:
                 headers["Content-Disposition"] = f'attachment; filename="vapt_report_{run_id}.pdf"'
@@ -7724,89 +8318,66 @@ async def get_run_report(
             logger.warning("PDF generation failed: %s", exc)
             raise HTTPException(status_code=500, detail=f"Failed to generate PDF report: {exc}")
 
-    # 3. SARIF Report
+    # 3. SARIF Report (always generated from reconciled + sanitized snapshot)
     if fmt == "sarif":
-        sarif_file = runs_base_dir() / run_id / "findings.sarif"
-        content = None
-        if sarif_file.is_file():
-            try:
-                raw_text = sarif_file.read_text(encoding="utf-8")
-                sarif_data = json.loads(raw_text)
-                results = sarif_data.get("runs", [{}])[0].get("results", [])
-                if results or not run.get("findings"):
-                    content = raw_text
-            except Exception:
-                pass
-        if not content:
-            from strix.report.sarif import build_sarif_report
+        from strix.report.sarif import build_sarif_report
 
-            sarif_obj = build_sarif_report(run.get("findings", []))
-            content = json.dumps(sarif_obj, indent=2)
+        sarif_obj = build_sarif_report(run.get("findings", []))
+        content = json.dumps(sarif_obj, indent=2)
         headers = {}
         if download:
             headers["Content-Disposition"] = f'attachment; filename="vapt_findings_{run_id}.sarif"'
         return Response(content=content, media_type="application/json", headers=headers)
 
-    # 4. Markdown Report
+    # 4. Markdown Report (always generated from reconciled + sanitized snapshot)
     if fmt in ("md", "markdown"):
-        md_file = runs_base_dir() / run_id / "penetration_test_report.md"
-        structured_md = _generate_markdown_report(run)
-        if md_file.is_file():
-            cli_md = md_file.read_text(encoding="utf-8")
-            if "## 2. Confirmed Vulnerability Findings" in cli_md:
-                content = cli_md
-            else:
-                # Merge CLI narrative summary with structured findings breakdown
-                content = f"{cli_md.strip()}\n\n---\n\n{structured_md}"
-        else:
-            content = structured_md
+        content = _generate_markdown_report(run)
         headers = {}
         if download:
             headers["Content-Disposition"] = f'attachment; filename="vapt_report_{run_id}.md"'
         return Response(content=content, media_type="text/markdown", headers=headers)
 
-    # 5. CSV Report
+    # 5. CSV Report (always generated from reconciled + sanitized snapshot with verification_state)
     if fmt == "csv":
-        csv_file = runs_base_dir() / run_id / "vulnerabilities.csv"
-        content = None
-        if csv_file.is_file():
-            try:
-                raw_csv = csv_file.read_text(encoding="utf-8")
-                if len(raw_csv.strip().splitlines()) > 1 or not run.get("findings"):
-                    content = raw_csv
-            except Exception:
-                pass
-        if not content:
-            findings = run.get("findings", [])
-            output = io.StringIO()
-            fieldnames = [
-                "id",
-                "title",
-                "severity",
-                "cvss_score",
-                "cwe_id",
-                "owasp_category",
-                "location",
-                "target",
-                "remediation_summary",
-            ]
-            writer = csv.DictWriter(output, fieldnames=fieldnames, lineterminator="\r\n")
-            writer.writeheader()
-            for f in findings:
-                writer.writerow(
-                    {
-                        "id": f.get("id", ""),
-                        "title": f.get("title", ""),
-                        "severity": f.get("severity", "INFO"),
-                        "cvss_score": f.get("cvss_score", ""),
-                        "cwe_id": f.get("cwe_id", ""),
-                        "owasp_category": f.get("owasp_category", ""),
-                        "location": f.get("location", ""),
-                        "target": f.get("target", run.get("target_url") or run.get("target", "")),
-                        "remediation_summary": f.get("remediation_summary", ""),
-                    }
-                )
-            content = output.getvalue()
+        findings = run.get("findings", [])
+        output = io.StringIO()
+        fieldnames = [
+            "id",
+            "title",
+            "severity",
+            "cvss_score",
+            "verification_state",
+            "verified",
+            "cwe_id",
+            "owasp_category",
+            "location",
+            "target",
+            "original_evidence_hash",
+            "sanitized_export_hash",
+            "remediation_summary",
+        ]
+        writer = csv.DictWriter(output, fieldnames=fieldnames, lineterminator="\r\n")
+        writer.writeheader()
+        for f in findings:
+            writer.writerow(
+                {
+                    "id": f.get("id", ""),
+                    "title": f.get("title", ""),
+                    "severity": f.get("severity", "INFO"),
+                    "cvss_score": f.get("cvss_score", ""),
+                    "verification_state": f.get("verification_state", "unconfirmed"),
+                    "verified": bool(f.get("verified") is True),
+                    "cwe_id": f.get("cwe_id", ""),
+                    "owasp_category": f.get("owasp_category", ""),
+                    "location": f.get("location", ""),
+                    "target": f.get("target", run.get("target_url") or run.get("target", "")),
+                    "original_evidence_hash": f.get("original_evidence_hash")
+                    or f.get("evidence_hash", ""),
+                    "sanitized_export_hash": f.get("sanitized_export_hash", ""),
+                    "remediation_summary": f.get("remediation_summary", ""),
+                }
+            )
+        content = output.getvalue()
 
         headers = {}
         if download:

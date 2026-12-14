@@ -55,16 +55,21 @@ _OVERFLOW_MARKERS = (
     "context_length_exceeded",
     "context size",
     "exceeds the available context",
+    "exceeds the model",
     "exceed_context_size_error",
     "n_ctx",
     "n_prompt_tokens",
     "prompt is too long",
+    "prompt too large",
     "input is too long",
     "input length",
+    "input token count",
     "maximum prompt length",
     "maximum context length",
+    "maximum number of tokens",
     "reduce the length of the messages",
     "too many tokens",
+    "token limit",
     "token limit exceeded",
     "request entity too large",
 )
@@ -378,6 +383,54 @@ async def _summarize(model: str, prompt: str, max_tokens: int) -> str | None:
     return content
 
 
+def _deterministic_compact_summary(head: list[Any], previous: str | None) -> str:
+    """Build a structured checkpoint without spending an auxiliary LLM summarization call."""
+    lines: list[str] = ["Compacted history summary (deterministic checkpoint):"]
+    if previous:
+        lines.append(f"Previous checkpoint: {previous[:600]}")
+    calls: list[str] = []
+    findings_or_refs: list[str] = []
+    notes_seen: list[str] = []
+    for item in head:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        role = item.get("role")
+        if item_type == "function_call":
+            cname = str(item.get("name") or "")
+            cargs = str(item.get("arguments") or "")[:140]
+            if cname in {
+                "create_vulnerability_report",
+                "create_dependency_report",
+                "update_vulnerability_report",
+                "record_coverage",
+                "update_coverage",
+                "record_vulnerability_outcome",
+                "record_probe_outcome",
+                "save_threat_model",
+                "create_note",
+                "create_agent",
+            }:
+                findings_or_refs.append(f"{cname}({cargs})")
+            elif len(calls) < 12:
+                calls.append(f"{cname}({cargs[:80]})")
+        elif item_type == "function_call_output":
+            out = " ".join(str(item.get("output") or "").split())
+            if any(tok in out for tok in ("vuln-", "cov-", "note-", "output_store", "candidate")):
+                findings_or_refs.append(out[:200])
+        elif role == "user" and len(notes_seen) < 2:
+            content = " ".join(str(item.get("content") or "").split())
+            if content:
+                notes_seen.append(content[:300])
+    if notes_seen:
+        lines.append("Initial/user directives: " + " | ".join(notes_seen))
+    if findings_or_refs:
+        lines.append("Key recorded reports/coverage/refs: " + "; ".join(findings_or_refs[-10:]))
+    if calls:
+        lines.append("Recent actions compressed: " + "; ".join(calls[-8:]))
+    return "\n".join(lines)
+
+
 async def maybe_compact(
     session: Session,
     *,
@@ -385,13 +438,17 @@ async def maybe_compact(
     instructions: str = "",
     tools_text: str = "",
     force: bool = False,
+    prefer_deterministic: bool = False,
 ) -> bool:
-    """Compact ``session`` if it is near the model's context window.
+    """Compact ``session`` if it is near the model's context or provider token budget.
 
     Returns ``True`` when the session was rewritten. ``force`` skips the size
-    check (used after a provider context-overflow error).
+    check (used after a provider context-overflow error). When resource-efficient
+    mode or a fallback gateway quota squeeze is active, avoids extra auxiliary
+    summarization inference calls by using a deterministic checkpoint.
     """
-    context = load_settings().context
+    settings = load_settings()
+    context = settings.context
     if not context.auto_compact and not force:
         return False
 
@@ -407,6 +464,23 @@ async def maybe_compact(
     else:
         reserve = output_limit(model)
     budget = max(context.keep_tokens, window - reserve)
+    soft_limit = getattr(context, "soft_compact_tokens", 0) or 0
+    if soft_limit > 0:
+        budget = max(context.keep_tokens, min(budget, soft_limit))
+
+    from strix.config.settings import is_resource_efficient_mode
+    from strix.llm.fallback_gateway import get_fallback_gateway
+
+    gw = get_fallback_gateway()
+    gw_active = bool(gw.enabled)
+    eff_mode = prefer_deterministic or (
+        gw_active and is_resource_efficient_mode(settings=settings, free_only=gw.free_only_mode)
+    )
+    if gw_active:
+        gw_budget = gw.recommended_input_budget(model)
+        if gw_budget and gw_budget > context.keep_tokens:
+            budget = max(context.keep_tokens, min(budget, gw_budget))
+
     used = count_tokens(model, "\n".join((instructions, tools_text, _serialize_items(items))))
     if not force and used <= budget:
         return False
@@ -414,33 +488,41 @@ async def maybe_compact(
     split = _select_split(model, items, context.keep_tokens)
     head, recent = items[:split], items[split:]
     previous = _previous_summary(head)
-    input_budget = _summary_input_budget(model, previous)
-    if not head or input_budget <= 0:
-        # Nothing to summarise, or no room for even the summary request itself.
-        if head:
-            logger.warning(
-                "skipping compaction for %s: no room to summarise within its context window", model
-            )
-        return False
 
-    serialized_head = _fit_to_tokens(model, _serialize_items(head), input_budget)
-    summary = await _summarize(
-        model,
-        _build_summary_prompt(serialized_head, previous),
-        _summary_output_tokens(model),
-    )
-    if summary is None:
+    summary: str | None
+    if eff_mode and head:
+        summary = _deterministic_compact_summary(head, previous)
+    else:
+        input_budget = _summary_input_budget(model, previous)
+        if not head or input_budget <= 0:
+            # Nothing to summarise, or no room for even the summary request itself.
+            if head:
+                logger.warning(
+                    "skipping compaction for %s: no room to summarise within its context window", model
+                )
+            return False
+
+        serialized_head = _fit_to_tokens(model, _serialize_items(head), input_budget)
+        summary = await _summarize(
+            model,
+            _build_summary_prompt(serialized_head, previous),
+            _summary_output_tokens(model),
+        )
+        if summary is None and gw_active and head:
+            summary = _deterministic_compact_summary(head, previous)
+    if not summary:
         return False
 
     new_items = [_checkpoint_item(summary), *recent]
     rewritten = await replace_session_items(session, new_items, expected_len=len(items))
     if rewritten:
         logger.info(
-            "compacted %s: %d items (~%d tok) -> %d items (summary + %d recent)",
+            "compacted %s: %d items (~%d tok) -> %d items (summary + %d recent, deterministic=%s)",
             model,
             len(items),
             used,
             len(new_items),
             len(recent),
+            eff_mode,
         )
     return rewritten

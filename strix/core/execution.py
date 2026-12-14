@@ -46,6 +46,7 @@ from strix.llm.compaction import (
     maybe_compact,
 )
 from strix.llm.context_budget import record_detected_context_limit
+from strix.llm.fallback_gateway import AllProvidersExhaustedError, get_fallback_gateway
 from strix.skills import skill_turn_limit
 
 
@@ -112,6 +113,11 @@ def _structured_provider_refusal(result: Any) -> str | None:
 
 
 def _run_config_model(run_config: RunConfig) -> str | None:
+    gw = get_fallback_gateway()
+    if gw.enabled:
+        route = gw.resolve_route()
+        if route is not None:
+            return route.model
     return run_config.model if isinstance(run_config.model, str) else None
 
 
@@ -167,9 +173,9 @@ def _with_image_scrub(run_config: RunConfig, context: dict[str, Any]) -> RunConf
     return replace(run_config, call_model_input_filter=_scrub)
 
 
-_MAX_TRANSIENT_MODEL_RETRIES = 5
+_MAX_TRANSIENT_MODEL_RETRIES = 2
 _TRANSIENT_MODEL_RETRY_BASE_DELAY_S = 2.0
-_TRANSIENT_MODEL_RETRY_MAX_DELAY_S = 90.0
+_TRANSIENT_MODEL_RETRY_MAX_DELAY_S = 30.0
 
 
 def _model_error_status_code(exc: BaseException) -> int | None:
@@ -195,11 +201,15 @@ def _is_permanent_quota_error(exc: BaseException) -> bool:
             "daily limit",
             "insufficient_quota",
             "exceeded your current quota",
+            "organization_restricted",
+            "organization has been restricted",
         )
     )
 
 
 def _is_transient_model_error(exc: BaseException) -> bool:
+    if isinstance(exc, AllProvidersExhaustedError | ProviderRefusalError):
+        return False
     if is_context_overflow(exc):
         return False
     if codex.is_content_guardrail_error(exc):
@@ -212,7 +222,11 @@ def _is_transient_model_error(exc: BaseException) -> bool:
         return True
     code = _model_error_status_code(exc)
     if code is not None:
-        return code >= 400 and code not in (401, 402, 403, 404)
+        if code in (400, 401, 402, 403, 404, 413, 422):
+            return False
+        if code == 429 and get_fallback_gateway().enabled:
+            return False
+        return code in (408, 409, 429, 500, 502, 503, 504)
     return isinstance(exc, APIError)
 
 
@@ -957,6 +971,15 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 continue
             if session is not None:
                 await _salvage_stream_to_session(session, pre_run_items, stream, agent_id)
+            if isinstance(exc, AllProvidersExhaustedError):
+                logger.warning("agent %s paused: %s", agent_id, exc)
+                await coordinator.set_status(
+                    agent_id, "stopped", error=get_fallback_gateway().redact_secrets(str(exc))
+                )
+                await notify_parent_on_terminal(coordinator, agent_id, "stopped")
+                if not interactive:
+                    raise
+                return None
             if isinstance(exc, ProviderRefusalError):
                 logger.warning("agent %s refused by the model provider: %s", agent_id, exc)
                 await coordinator.set_status(
@@ -1258,6 +1281,20 @@ async def _start_child_runner(
             logger.info("child %s stopped after reaching the scan budget limit", child_id)
         except SubagentBudgetReservedError:
             logger.info("child %s stopped at the sub-agent budget reserve", child_id)
+        except AllProvidersExhaustedError:
+            logger.warning("child %s stopped: all AI providers exhausted", child_id)
+        except MaxTurnsExceeded as exc:
+            await coordinator.set_status(child_id, "stopped", error=str(exc))
+            logger.warning(
+                "child %s stopped at turn/recovery limit without agent_finish (%s)",
+                child_id,
+                exc,
+            )
+        except Exception:
+            # _run_cycle already settled the child's status and notified the parent;
+            # swallow here so a child failure never leaks an unhandled task exception
+            # or falsely terminates/completes the whole scan.
+            logger.exception("child %s exited with error", child_id)
         finally:
             if not coordinator.is_shutting_down:
                 await _notify_parent_on_exit(coordinator, child_id)

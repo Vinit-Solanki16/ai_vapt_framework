@@ -296,57 +296,11 @@ async def wait_for_agents(  # noqa: PLR0911
     reason: str = "Waiting for messages from other agents",
     timeout_seconds: int = _WAIT_DEFAULT_TIMEOUT_S,
 ) -> str:
-    """Pause until another AGENT messages you (or the timeout elapses).
-
-    Use when you have nothing useful to do until a child or peer
-    responds — typically after spawning subagents and you want their
-    completion reports. You resume the instant any message arrives, so
-    size ``timeout_seconds`` to the work you're awaiting.
-
-    **Issue exactly one wait, then stop and react to what it returns.**
-    This call blocks and resumes on its own; it is not a poll you repeat.
-    Do not write out a wait/check loop ahead of time — a second wait in
-    the same turn returns immediately without waiting.
-
-    **This tool is only for waiting on other agents.** Two things it is
-    NOT for:
-
-    - **Waiting for the user.** Write your reply as plain text, then call
-      ``wait_for_user`` to hand control back.
-    - **Waiting for a long-running command.** This tool does not watch
-      processes at all — it sleeps until a *message* arrives, so it
-      burns the full timeout even if your command finished a second
-      later. Poll the process instead: ``exec_command`` returns a
-      session/process id, and ``write_stdin`` with ``chars=""`` returns
-      as soon as there is new output or the process exits.
-
-    **Critical caveats:**
-
-    - **Never** call this if you have no agents left to hear from —
-      that just strands you until the timeout. Call ``finish_scan``
-      (root) or ``agent_finish`` (subagent) instead.
-    - If you're waiting on an agent that **isn't your child**, message
-      it first asking it to ping you when done — otherwise it has no
-      reason to send to your inbox and you'll wait the full timeout.
-    - Children update the parent automatically via ``agent_finish``
-      → no extra coordination needed.
+    """Pause until another agent messages your inbox (or timeout elapses). Issue one wait per turn; resumes automatically when a message arrives. Never call with no active agents remaining or to wait on shell commands/users.
 
     Args:
-        reason: One-line note shown in graph snapshots while you're
-            waiting (helps a human or sibling agent debug who's stuck
-            on what).
-        timeout_seconds: Max seconds to wait (default 300, and values above
-            that are cut short by a hard ceiling). This is only
-            a cap — the tool returns the INSTANT a message arrives, so a
-            larger value never makes you wait longer when the reply does
-            come. Right-size it to what you're waiting on: a short wait
-            (e.g. 10-60s) for a quick ack or a small/fast subtask, and a
-            longer one (e.g. ~100-200s) only for genuinely long-running
-            work (deep recon, exploitation, a full sub-scan). The cap only
-            bites when the expected message never arrives — so an oversized
-            timeout on a trivial wait just strands you idle until it
-            elapses. On timeout the tool returns and you decide whether to
-            keep working or wait again.
+        reason: Brief note shown in agent graph snapshots while waiting.
+        timeout_seconds: Upper bound in seconds (capped at 300; returns immediately on any incoming message).
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -499,49 +453,15 @@ async def create_agent(
     inherit_context: bool = True,
     skills: list[str] | None = None,
 ) -> str:
-    """Spawn a specialist child agent to run in parallel.
+    """Spawn a focused specialist child agent to run asynchronously (calls ``agent_finish`` when done).
 
-    Decompose complex pentests by handing focused subtasks to dedicated
-    children. The child runs asynchronously — the parent continues
-    immediately and can ``wait_for_agents`` later (or just keep
-    working in parallel). When the child calls ``agent_finish``, its
-    completion report lands in the parent's inbox.
-
-    **Before spawning, call ``view_agent_graph``** to confirm no
-    existing agent already covers this scope — duplicate specialists
-    waste turns and create coordination headaches.
-
-    **Specialization principles:**
-
-    - Most agents need at least one ``skill`` to be useful.
-    - Aim for **1-3 related skills** per agent. Up to 5 only when the
-      task genuinely spans them.
-    - One skill = most focused (e.g., XSS-only). Five skills = upper
-      bound.
-    - Match the ``name`` to the focus (``XSS Specialist``,
-      ``SQLi Validator``, ``Auth Specialist``).
-
-    **When to spawn vs do it yourself:**
-
-    - Spawn when the subtask is large, parallelizable, or needs
-      different specialization than what you're already doing.
-    - Don't spawn for trivial one-shot probes — just run the tool
-      yourself.
+    Check ``view_agent_graph`` first to avoid duplicating active or completed work. Prefer 1-3 skills (max 5). Do not spawn for trivial one-shot checks.
 
     Args:
-        name: Human-readable child name (used in graph views and
-            ``send_message_to_agent`` flows).
-        task: Specific objective. Be concrete — what to test, what
-            success looks like, any constraints. Name the target the
-            child should call ``get_threat_model`` on, and any shared
-            state it should build on rather than rediscover — what
-            recon already mapped, which surfaces are already covered.
-            A child that is not told what is already known repeats it.
-        inherit_context: Default ``True``. The child receives the
-            parent's input history as background; only set ``False``
-            when starting a clean-slate task.
-        skills: List of skill names (e.g. ``["xss", "sql_injection"]``).
-            Max 5; prefer 1-3.
+        name: Focused agent name (e.g. ``XSS Specialist``).
+        task: Concrete objective, target/threat-model reference, known state to reuse, and completion criteria.
+        inherit_context: Whether to pass compact parent context summary (default ``True``; set ``False`` for a clean slate).
+        skills: 1-3 specialist skill names (max 5).
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -569,6 +489,122 @@ async def create_agent(
     if skill_error:
         return json.dumps(
             {"success": False, "error": skill_error, "agent_id": None},
+            ensure_ascii=False,
+            default=str,
+        )
+
+    import os as _os
+
+    from strix.llm.fallback_gateway import get_fallback_gateway
+
+    if ctx.context.get("_turn_reserve_active"):
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "Turn-budget finalization reserve is active: finish remaining validation "
+                    "directly and call finish_scan rather than spawning new child agents."
+                ),
+                "agent_id": None,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    _, statuses, names, _errors = await coordinator.graph_snapshot()
+    coord_metadata = dict(getattr(coordinator, "metadata", {}) or {})
+    norm_name = " ".join(name.lower().split())
+    norm_task = " ".join((task or "").lower().split())
+    independent_validation = any(
+        kw in norm_task
+        for kw in (
+            "independent",
+            "revalidate",
+            "re-validate",
+            "second opinion",
+            "retest",
+            "verify ",
+        )
+    )
+    active_children: list[str] = []
+    for aid, st in statuses.items():
+        if aid == parent_id:
+            continue
+        meta = coord_metadata.get(aid) or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        existing_name = " ".join(str(names.get(aid) or "").lower().split())
+        existing_task = " ".join(str(meta.get("task") or "").lower().split())
+        if st in ACTIVE_STATUSES:
+            if not independent_validation and (
+                existing_name == norm_name or (norm_task and existing_task == norm_task)
+            ):
+                logger.info(
+                    "create_agent: prevented duplicate active agent name=%r matching existing=%s (%s)",
+                    name,
+                    aid,
+                    st,
+                )
+                return json.dumps(
+                    {
+                        "success": False,
+                        "error": (
+                            f"Active agent '{names.get(aid, aid)}' ({aid}, status={st}) already covers this "
+                            "role/task. Use `send_message_to_agent` or `wait_for_agents` instead of spawning a duplicate."
+                        ),
+                        "existing_agent_id": aid,
+                        "decision": "prevented_active_duplicate",
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                )
+            if st == "running":
+                active_children.append(aid)
+        elif st == "completed" and not independent_validation and norm_task:
+            if existing_name == norm_name and existing_task == norm_task:
+                filed = _filed_reports_by(aid)
+                logger.info(
+                    "create_agent: prevented duplicate dispatch of completed agent name=%r existing=%s",
+                    name,
+                    aid,
+                )
+                return json.dumps(
+                    {
+                        "success": False,
+                        "error": (
+                            f"Completed agent '{names.get(aid, aid)}' ({aid}) already completed this exact task. "
+                            "Review its completion message, filed reports, notes, or coverage rather than re-running."
+                        ),
+                        "already_completed_agent_id": aid,
+                        "filed_reports_count": len(filed),
+                        "decision": "prevented_completed_duplicate",
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                )
+
+    max_active_raw = _os.environ.get("STRIX_MAX_ACTIVE_SUBAGENTS", "").strip()
+    gw = get_fallback_gateway()
+    max_active = (
+        int(max_active_raw) if max_active_raw.isdigit() else gw.recommended_max_concurrent_agents()
+    )
+    if max_active > 0 and len(active_children) >= max_active:
+        logger.info(
+            "create_agent: throttled spawn name=%r active=%d limit=%d",
+            name,
+            len(active_children),
+            max_active,
+        )
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    f"{len(active_children)} specialist subagents are already running concurrently "
+                    f"(capacity limit={max_active}). Call `wait_for_agents` to collect their results before spawning more."
+                ),
+                "active_agent_ids": active_children,
+                "decision": "throttled_concurrency",
+            },
             ensure_ascii=False,
             default=str,
         )

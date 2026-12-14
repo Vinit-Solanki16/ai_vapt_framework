@@ -67,7 +67,7 @@ class RunRequest(BaseModel):
     )
     assessor: Literal["deterministic", "llm"] = Field(default="llm", description="Assessor type")
     assessor_provider: Literal[
-        "ollama", "google", "openrouter", "openai", "anthropic", "cloud_hosted", "custom"
+        "ollama", "google", "groq", "openrouter", "openai", "anthropic", "cloud_hosted", "custom"
     ] = Field(default="openrouter", description="AI provider")
     provider: str | None = Field(default=None, description="Provider identifier alias")
     assessor_model: str | None = Field(default=None, description="Model identifier")
@@ -287,6 +287,12 @@ class RunStatus(BaseModel):
     spider_stats: dict[str, Any] | None = None
     error: str | None = None
     max_turns: int | None = None
+    additional_turns: int | None = Field(
+        default=None,
+        ge=1,
+        le=500,
+        description="Optional number of extra turns to add on top of the previous turn limit",
+    )
     scan_mode: str | None = None
     provider: str | None = None
     model: str | None = None
@@ -337,11 +343,36 @@ class GoogleValidateResponse(BaseModel):
     """Result of validating runtime Google Gemini credentials."""
 
     status: Literal[
-        "not_configured", "validating", "configured", "invalid_credentials", "unreachable", "error"
+        "not_configured",
+        "validating",
+        "configured",
+        "invalid_credentials",
+        "rate_limited",
+        "unreachable",
+        "error",
     ]
     message: str
     valid: bool
     models: list[str] = Field(default_factory=list)
+
+
+class GroqValidateResponse(BaseModel):
+    """Result of validating runtime Groq Cloud credentials."""
+
+    status: Literal[
+        "not_configured",
+        "validating",
+        "configured",
+        "invalid_credentials",
+        "rate_limited",
+        "quota_exceeded",
+        "unreachable",
+        "error",
+    ] = "configured"
+    message: str = ""
+    valid: bool = False
+    catalogue_count: int = 0
+    models: list[DiscoveredModelInfo] = Field(default_factory=list)
 
 
 class DiscoveredModelInfo(BaseModel):
@@ -619,6 +650,12 @@ class ResumeRunRequest(BaseModel):
     api_key: str | None = None
     api_base: str | None = None
     max_turns: int | None = None
+    additional_turns: int | None = Field(
+        default=None,
+        ge=1,
+        le=500,
+        description="Optional number of extra turns to add on top of the previous turn limit",
+    )
     additional_authorized_hosts: list[str] | None = Field(
         default=None,
         description="Optional additional authorized hostnames or subdomains to add to scope on resume",

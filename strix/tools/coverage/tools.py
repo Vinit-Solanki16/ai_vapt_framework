@@ -527,59 +527,15 @@ async def record_coverage(
     outcome: str,
     evidence: str = "",
 ) -> str:
-    """Record that you reviewed a surface, and how that review closed.
+    """Record shared surface assessment coverage (replaces duplicate inserts: use ``update_coverage`` on the returned id if a row exists).
 
-    A scan that only reports findings cannot answer the question every
-    client asks: *what did you actually check?* This tool captures that
-    negative space. Record an entry whenever you finish assessing a
-    surface for a risk — including (especially including) when you found
-    nothing.
-
-    Record coverage as you go, not in a batch at the end. Entries are
-    shared across every agent in the scan, and the root agent reconciles
-    them into the final report.
-
-    Coverage is not append-only bookkeeping: if this surface and risk
-    already have an entry — yours or another agent's — this call is
-    rejected and returns that entry's id, because two rows for one
-    surface leave the report showing a stale conclusion next to its
-    replacement. Call ``update_coverage`` on the id it hands you
-    instead. Resolving somebody else's ``needs_follow_up`` is exactly
-    that case.
-
-    **Outcomes** (pick exactly one):
-
-    - ``reported`` — you confirmed an issue and filed a report for it.
-    - ``no_issue_found`` — you tested this properly and found nothing.
-    - ``ruled_out`` — you had a specific candidate and disproved it. The
-      ``evidence`` must name the control that makes it safe, at a
-      location, and confirm it runs on every attacker-reachable path.
-      "It looked fine" is not ``ruled_out``.
-    - ``not_applicable`` — this risk cannot apply here (e.g. no XML
-      parsing on a surface, so no XXE). Say why in ``evidence``.
-    - ``needs_follow_up`` — plausible but unresolved: you could not
-      confirm it and could not name a control that rules it out. This is
-      a legitimate outcome. Use it rather than quietly dropping a
-      candidate, and name the gap in ``evidence`` (missing credentials,
-      service you could not start, unconfirmed reachability).
-
-    Never use ``no_issue_found`` or ``ruled_out`` to close something you
-    were simply unsure about — that is ``needs_follow_up``. Missing
-    information is not proof of safety.
+    Never mark uncertain items ``no_issue_found`` or ``ruled_out``; use ``needs_follow_up`` and state the gap.
 
     Args:
-        surface: What you reviewed — an endpoint, route, parameter,
-            file, component, or host (e.g. ``"POST /api/orders/{id}"``,
-            ``"src/auth/session.py"``, ``"admin dashboard"``).
-        risk_area: What you were testing it for (e.g. ``"IDOR /
-            object-level authorization"``, ``"SQL injection"``,
-            ``"SSRF"``).
-        outcome: One of ``reported`` / ``no_issue_found`` /
-            ``ruled_out`` / ``not_applicable`` / ``needs_follow_up``.
-        evidence: How you know. Required for ``ruled_out``,
-            ``not_applicable``, and ``needs_follow_up``; recommended
-            otherwise. Keep it to a sentence or two — name the control,
-            the test performed, or the missing piece.
+        surface: Reviewed endpoint, route, parameter, file, or host.
+        risk_area: Vulnerability class or risk tested (e.g. ``SQL injection``, ``IDOR``).
+        outcome: ``reported``, ``no_issue_found``, ``ruled_out`` (name enforcing control across all paths), ``not_applicable``, or ``needs_follow_up``.
+        evidence: Brief proof, control tested, or missing prerequisite (required for ``ruled_out``/``not_applicable``/``needs_follow_up``).
     """
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
@@ -601,40 +557,12 @@ async def update_coverage(
     outcome: str,
     evidence: str = "",
 ) -> str:
-    """Change how an already-recorded surface closed.
-
-    Coverage is shared across the whole agent tree, and a surface's
-    state is not final when it is first written. Use this whenever
-    later work changes the answer:
-
-    - You picked up someone's ``needs_follow_up`` and resolved it —
-      move it to ``reported``, ``ruled_out``, or ``no_issue_found``.
-    - You had the credentials or running service the original agent
-      lacked, and could finally test it properly.
-    - You found the control that rules a candidate out, at a location,
-      on every attacker-reachable path.
-    - You went the other way: something recorded ``no_issue_found`` or
-      ``ruled_out`` turns out to be exploitable, or the control you see
-      does not cover the path you found. Move it back.
-
-    The surface and risk area stay fixed — this is the same review,
-    reaching a different conclusion. Do not record a fresh entry for a
-    surface that already has one; that leaves a stale open item next to
-    its own resolution. Find the id with ``list_coverage`` (filter by
-    ``surface``), then update it.
-
-    The previous outcome, evidence, and author are kept as history, so
-    the ledger still shows that the surface was once open and who
-    closed it.
+    """Update the outcome and evidence of an existing coverage entry from ``list_coverage``.
 
     Args:
-        entry_id: The id of the entry to update, from ``list_coverage``.
-        outcome: The new outcome — ``reported`` / ``no_issue_found`` /
-            ``ruled_out`` / ``not_applicable`` / ``needs_follow_up``.
-        evidence: How you know, now. Required for ``ruled_out``,
-            ``not_applicable``, and ``needs_follow_up``. Say what
-            changed, not just what you concluded — the reader needs to
-            know why this closed differently the second time.
+        entry_id: Coverage entry id returned by ``list_coverage`` or ``record_coverage``.
+        outcome: Updated outcome (``reported`` / ``no_issue_found`` / ``ruled_out`` / ``not_applicable`` / ``needs_follow_up``).
+        evidence: What changed and why this conclusion applies (required for ``ruled_out``/``not_applicable``/``needs_follow_up``).
     """
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(

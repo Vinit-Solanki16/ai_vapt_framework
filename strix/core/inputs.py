@@ -10,6 +10,7 @@ from openai.types.shared import Reasoning
 
 from strix.config.models import (
     DEFAULT_MODEL_RETRY,
+    GATEWAY_MODEL_RETRY,
     OPENROUTER_ATTRIBUTION_HEADERS,
     bedrock_route_supports_prompt_caching,
     is_bedrock_route,
@@ -288,10 +289,13 @@ def make_model_settings(
     extra_body: dict[str, Any] | None = None,
     has_tools: bool = True,
 ) -> ModelSettings:
+    from strix.llm.fallback_gateway import get_fallback_gateway
+
     headers = _request_headers(model_name, extra_headers)
+    retry_cfg = GATEWAY_MODEL_RETRY if get_fallback_gateway().enabled else DEFAULT_MODEL_RETRY
     model_settings = ModelSettings(
         parallel_tool_calls=parallel_tool_calls if has_tools else None,
-        retry=DEFAULT_MODEL_RETRY,
+        retry=retry_cfg,
         include_usage=True,
         extra_args=request_timeout_extra_args(request_timeout),
         extra_headers=headers,
@@ -376,6 +380,76 @@ def _prompt_cache_extra_args(model_name: str) -> dict[str, Any] | None:
     }
 
 
+_PARENT_ARG_KEYS = (
+    "target",
+    "endpoint",
+    "surface",
+    "risk_area",
+    "candidate_id",
+    "report_id",
+    "entry_id",
+    "name",
+    "skills",
+    "title",
+    "command",
+    "path",
+)
+
+
+def _summarize_tool_args(raw_args: Any) -> str:
+    text = str(raw_args or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        return text[:160]
+    if not isinstance(parsed, dict):
+        return text[:160]
+    picked = [f"{k}={str(parsed.get(k))[:60]}" for k in _PARENT_ARG_KEYS if parsed.get(k)]
+    if picked:
+        return ", ".join(picked)[:180]
+    return text[:160]
+
+
+def _compact_parent_history(parent_history: list[Any], *, max_chars: int = 1_500) -> str:
+    """Summarize parent history concisely (decisions, refs, outcomes) without 10KB+ JSON bloat."""
+    cleaned = scrub_images_from_items(parent_history)
+    parts: list[str] = []
+    for item in cleaned[-8:]:
+        if not isinstance(item, dict):
+            txt = str(item).strip()
+            if txt:
+                parts.append(txt[:260])
+            continue
+        item_type = item.get("type")
+        role = item.get("role")
+        if item_type == "function_call":
+            args_summary = _summarize_tool_args(item.get("arguments"))
+            parts.append(f"[call {item.get('name', '?')}] {args_summary}".strip())
+        elif item_type == "function_call_output":
+            out = str(item.get("output") or "").strip()
+            if out:
+                parts.append(f"[result] {out[:220]}")
+        elif role or item_type == "message":
+            content = item.get("content")
+            if isinstance(content, list):
+                text = " ".join(
+                    str(b.get("text") or "")
+                    for b in content
+                    if isinstance(b, dict) and isinstance(b.get("text"), str)
+                )
+            else:
+                text = str(content or "")
+            text = " ".join(text.split())
+            if text:
+                parts.append(f"[{role or 'msg'}] {text[:300]}")
+    joined = "\n".join(parts)
+    if len(joined) > max_chars:
+        joined = "...[older parent history omitted]...\n" + joined[-max_chars:]
+    return joined
+
+
 def child_initial_input(
     *,
     name: str,
@@ -384,31 +458,19 @@ def child_initial_input(
     task: str,
     parent_history: list[Any],
 ) -> list[dict[str, Any]]:
-    """Build the initial input for a child agent as a single user message.
-
-    Collapsing the inherited-context block, the identity line, and the task into
-    one ``{"role": "user"}`` message keeps providers that require strictly
-    alternating roles (e.g. Perplexity, llama.cpp) from rejecting consecutive
-    user messages.
-    """
+    """Build compact initial user input for a child agent in one message."""
     parts: list[str] = []
     if parent_history:
-        rendered = json.dumps(
-            scrub_images_from_items(parent_history),
-            ensure_ascii=False,
-            default=str,
-        )
-        parts.append(
-            "== Inherited context from parent (background only) ==\n"
-            f"{rendered}\n"
-            "== End of inherited context ==\n"
-            "Use the above as background only; do not continue the "
-            "parent's work. Your task follows.",
-        )
+        rendered = _compact_parent_history(parent_history)
+        if rendered:
+            parts.append(
+                "== Inherited context from parent (background only; query get_threat_model/list_notes/list_coverage/list_reports for full shared state) ==\n"
+                f"{rendered}\n"
+                "== End of inherited context =="
+            )
     parts.append(
         f"You are agent {name} ({child_id}); your parent is {parent_id}. "
-        "Maintain your own identity. Call agent_finish when your task "
-        "is complete.",
+        "Maintain your own identity, reuse shared artifacts/evidence references, and call agent_finish when done.",
     )
     parts.append(task)
     try:

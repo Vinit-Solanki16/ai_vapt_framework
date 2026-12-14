@@ -601,7 +601,10 @@ def reconcile_scan_matrix(
     )
     test_executions = run_data.get("test_executions", []) if run_data else []
     candidates = run_data.get("candidates", []) if run_data else []
-    is_quick_mode = (run_data.get("mode") == "quick") if run_data else False
+    scan_mode_val = (
+        str(run_data.get("scan_mode") or run_data.get("mode") or "").lower() if run_data else ""
+    )
+    is_quick_mode = scan_mode_val == "quick"
 
     reconciled: list[dict[str, Any]] = []
     for item in scan_matrix:
@@ -754,14 +757,53 @@ def reconcile_scan_matrix(
                 executed_checks = 0
                 status = "NOT TESTED"
 
+        applicable_checks = 0 if status == "NOT APPLICABLE" else configured_checks
+        scheduled_checks = (
+            executed_checks
+            if status in ("NOT TESTED", "NOT APPLICABLE")
+            else (executed_checks if is_quick_mode else applicable_checks)
+        )
+        skip_reason = str(item.get("skip_reason") or "").strip()
+        if not skip_reason:
+            if status == "NOT TESTED":
+                if is_quick_mode:
+                    skip_reason = (
+                        "Prioritized out by Quick Scan policy / turn budget; "
+                        "run Standard or Deep scan for full category coverage."
+                    )
+                elif is_blocked_run:
+                    skip_reason = "Execution blocked before category routines were dispatched."
+                else:
+                    skip_reason = "No candidate probes or active routines executed for this category within budget."
+            elif status == "PARTIALLY TESTED":
+                skip_reason = (
+                    f"Partial execution ({executed_checks}/{configured_checks} routines) "
+                    "due to Quick Scan prioritization or execution budget."
+                )
+            elif status == "VULNERABILITIES_IDENTIFIED" and executed_checks < configured_checks:
+                skip_reason = (
+                    f"Findings/candidates identified with partial routine execution "
+                    f"({executed_checks}/{configured_checks} routines)."
+                )
+            elif status == "BLOCKED":
+                skip_reason = "Target or provider blocked probes for this category."
+            elif status == "INCONCLUSIVE":
+                skip_reason = "Probes were inconclusive and require follow-up verification."
+            elif status == "NOT APPLICABLE":
+                skip_reason = "Category marked not applicable to the observed target stack/scope."
+
         reconciled.append(
             {
                 **item,
                 "configured_checks": configured_checks,
+                "applicable_checks": applicable_checks,
+                "scheduled_checks": scheduled_checks,
                 "executed_checks": executed_checks,
+                "completed_checks": executed_checks,
                 "test_count": configured_checks,
                 "findings_count": cnt,
                 "status": status,
+                "skip_reason": skip_reason,
             }
         )
     return reconciled
@@ -992,6 +1034,102 @@ def reconcile_all(
     findings = deduped_findings
     run_data["findings_discovered"] = len(findings)
 
+    # 0b. Enforce strict evidence-based verification & CVSS/severity provenance on findings
+    from strix.report.verification import cvss_to_severity, evaluate_finding_verification
+
+    ver_counts: dict[str, int] = collections.defaultdict(int)
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        if f.get("evidence_hash") and not f.get("original_evidence_hash"):
+            f["original_evidence_hash"] = f["evidence_hash"]
+
+        cur_state = str(f.get("verification_state") or "").strip().lower()
+        is_marked_verified = bool(f.get("verified") is True or cur_state == "verified")
+        v_state, v_reason, is_v = evaluate_finding_verification(f)
+
+        if is_marked_verified and not is_v:
+            f["verification_state"] = v_state
+            f["verified"] = False
+            f["verification_rationale"] = v_reason
+            f["verification_reconciled"] = True
+            if isinstance(f.get("verification"), dict):
+                f["verification"]["verification_state"] = v_state
+        else:
+            effective_state = v_state if is_v else (cur_state or v_state)
+            if effective_state not in (
+                "verified",
+                "unconfirmed",
+                "candidate",
+                "discovered",
+                "under_investigation",
+                "exploitation_attempted",
+                "blocked",
+                "inconclusive",
+                "false_positive",
+            ):
+                effective_state = "unconfirmed"
+            f["verification_state"] = effective_state
+            f["verified"] = bool(effective_state == "verified" and is_v)
+            if not f.get("verification_rationale"):
+                f["verification_rationale"] = v_reason
+
+        # Document scoring stage & CVSS-to-severity alignment
+        cvss_raw = f.get("cvss_score") if f.get("cvss_score") is not None else f.get("cvss")
+        if cvss_raw is not None and not f.get("scoring_stage"):
+            try:
+                expected_sev = cvss_to_severity(float(cvss_raw)).upper()
+                cur_sev = str(f.get("severity") or expected_sev).upper()
+                if cur_sev == expected_sev:
+                    f["scoring_stage"] = f"CVSS v3.1 aligned ({cvss_raw} -> {cur_sev})"
+                else:
+                    f["scoring_stage"] = (
+                        f"Assessed {cur_sev} (CVSS {cvss_raw} maps to {expected_sev}; "
+                        "contextual severity adjustment applied)"
+                    )
+            except (TypeError, ValueError):
+                pass
+
+        ver_counts[str(f.get("verification_state") or "unconfirmed")] += 1
+
+    run_data["verification_states"] = dict(ver_counts)
+    run_data["findings_verified"] = ver_counts.get("verified", 0)
+    run_data["findings_unconfirmed"] = ver_counts.get("unconfirmed", 0)
+    run_data["findings_candidate"] = ver_counts.get("candidate", 0)
+    run_data["findings_under_investigation"] = ver_counts.get("under_investigation", 0)
+    run_data["findings_exploitation_attempted"] = ver_counts.get("exploitation_attempted", 0)
+    run_data["findings_blocked"] = ver_counts.get("blocked", 0)
+    run_data["findings_inconclusive"] = ver_counts.get("inconclusive", 0)
+    run_data["findings_false_positive"] = ver_counts.get("false_positive", 0)
+    run_data["findings_summary"] = dict(ver_counts)
+
+    # 0c. Prune unsupported synthetic component claims (e.g. express 4.19.2 on php_apache)
+    tech_stack = str(run_data.get("tech_stack") or "").lower()
+    components = run_data.get("components")
+    if isinstance(components, list) and tech_stack and tech_stack not in (
+        "nodejs_express",
+        "juice_shop",
+        "node",
+        "express",
+    ):
+        has_express_evidence = any(
+            "x-powered-by: express" in str(f.get("reproducible_response", "")).lower()
+            or "connect.sid" in str(f.get("reproducible_response", "")).lower()
+            for f in findings
+            if isinstance(f, dict)
+        )
+        if not has_express_evidence:
+            run_data["components"] = [
+                c
+                for c in components
+                if not (
+                    isinstance(c, dict)
+                    and str(c.get("library", "")).lower() == "express"
+                    and "HTTP Backend Infrastructure (Node.js/Express)"
+                    in str(c.get("source_file", ""))
+                )
+            ]
+
     # 1. Enrich candidates
     candidates = run_data.get("candidates", [])
     if candidates:
@@ -1002,7 +1140,50 @@ def reconcile_all(
     # 2. Reconcile scan matrix
     scan_matrix = run_data.get("scan_matrix", [])
     if scan_matrix:
-        run_data["scan_matrix"] = reconcile_scan_matrix(scan_matrix, findings, run_data=run_data)
+        reconciled_matrix = reconcile_scan_matrix(scan_matrix, findings, run_data=run_data)
+        run_data["scan_matrix"] = reconciled_matrix
+        cfg_total = sum(int(m.get("configured_checks") or 0) for m in reconciled_matrix)
+        app_total = sum(int(m.get("applicable_checks") or 0) for m in reconciled_matrix)
+        sch_total = sum(int(m.get("scheduled_checks") or 0) for m in reconciled_matrix)
+        exe_total = sum(int(m.get("executed_checks") or 0) for m in reconciled_matrix)
+        tested_cats = sum(
+            1
+            for m in reconciled_matrix
+            if m.get("status") in ("PASSED", "VULNERABILITIES_IDENTIFIED", "PARTIALLY TESTED")
+        )
+        not_tested_cats = sum(1 for m in reconciled_matrix if m.get("status") == "NOT TESTED")
+        na_cats = sum(1 for m in reconciled_matrix if m.get("status") == "NOT APPLICABLE")
+        run_data["coverage_summary"] = {
+            "configured_routines": cfg_total,
+            "applicable_routines": app_total,
+            "scheduled_routines": sch_total,
+            "executed_routines": exe_total,
+            "completed_routines": exe_total,
+            "categories_total": len(reconciled_matrix),
+            "categories_tested": tested_cats,
+            "categories_not_tested": not_tested_cats,
+            "categories_not_applicable": na_cats,
+        }
+
+    # 2b. Reconcile active execution duration vs wall-clock elapsed duration
+    segs = run_data.get("execution_segments")
+    if isinstance(segs, list) and segs:
+        seg_sum = round(
+            sum(float(s.get("duration_seconds") or 0.0) for s in segs if isinstance(s, dict)), 3
+        )
+        if seg_sum > 0:
+            run_data["active_duration_seconds"] = seg_sum
+    if run_data.get("wall_clock_duration_seconds") is None:
+        raw_start = run_data.get("created_at") or run_data.get("start_time")
+        raw_end = run_data.get("end_time") or run_data.get("completed_at")
+        if raw_start and raw_end:
+            try:
+                s_dt = datetime.fromisoformat(str(raw_start).replace("Z", "+00:00"))
+                e_dt = datetime.fromisoformat(str(raw_end).replace("Z", "+00:00"))
+                wc = round(max(0.0, (e_dt - s_dt).total_seconds()), 3)
+                run_data["wall_clock_duration_seconds"] = wc
+            except Exception:
+                pass
 
     # 3. Reconcile open ports
     open_ports = run_data.get("open_ports", [])

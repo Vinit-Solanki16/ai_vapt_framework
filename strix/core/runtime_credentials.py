@@ -100,6 +100,8 @@ def set_runtime_credential(
                     os.environ["ANTHROPIC_API_KEY"] = clean_key
                 elif prov == "google":
                     os.environ["GEMINI_API_KEY"] = clean_key
+                elif prov == "groq":
+                    os.environ["GROQ_API_KEY"] = clean_key
                 elif prov == "openai":
                     os.environ["OPENAI_API_KEY"] = clean_key
 
@@ -158,6 +160,9 @@ def build_isolated_subprocess_env(
         elif prov == "google":
             env["GEMINI_API_KEY"] = key
             env["STRIX_LLM_PROVIDER"] = "google"
+        elif prov == "groq":
+            env["GROQ_API_KEY"] = key
+            env["STRIX_LLM_PROVIDER"] = "groq"
         elif prov == "openai":
             env["OPENAI_API_KEY"] = key
             env["STRIX_LLM_PROVIDER"] = "openai"
@@ -226,6 +231,8 @@ def get_runtime_base_url(provider: str, override_base: str | None = None) -> str
         )
     if prov == "openrouter":
         return os.environ.get("OPENROUTER_API_BASE") or "https://openrouter.ai/api/v1"
+    if prov == "groq":
+        return os.environ.get("GROQ_API_BASE") or "https://api.groq.com/openai/v1"
     if prov == "openai":
         return os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
     return None
@@ -266,6 +273,8 @@ def get_runtime_credential(
         env_key = os.environ.get("ANTHROPIC_API_KEY")
     elif prov == "google":
         env_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    elif prov == "groq":
+        env_key = os.environ.get("GROQ_API_KEY")
     elif prov == "openai":
         env_key = os.environ.get("OPENAI_API_KEY")
     elif prov in ("cloud_hosted", "custom_cloud", "custom"):
@@ -288,6 +297,8 @@ def get_runtime_credential(
         cli_key = cli_cfg.get("ANTHROPIC_API_KEY")
     elif prov == "google":
         cli_key = cli_cfg.get("GEMINI_API_KEY")
+    elif prov == "groq":
+        cli_key = cli_cfg.get("GROQ_API_KEY")
     elif prov == "openai":
         cli_key = cli_cfg.get("OPENAI_API_KEY")
     elif prov in ("cloud_hosted", "custom_cloud", "custom"):
@@ -315,6 +326,15 @@ def get_runtime_credential(
     return None
 
 
+def _norm_provider_alias(name: str) -> str:
+    n = (name or "").lower().strip()
+    if n == "gemini":
+        return "google"
+    if n in ("custom", "custom_cloud"):
+        return "cloud_hosted"
+    return n
+
+
 def get_runtime_model(
     provider: str,
     override_model: str | None = None,
@@ -323,11 +343,12 @@ def get_runtime_model(
 
     1. Explicit override_model (if provided).
     2. In-memory runtime model selection from frontend.
-    3. Environment variable STRIX_LLM.
-    4. Persisted CLI config STRIX_LLM.
+    3. Environment variable STRIX_LLM (when STRIX_LLM_PROVIDER matches or is unset).
+    4. Persisted CLI config STRIX_LLM (when persisted STRIX_LLM_PROVIDER matches or is unset).
     5. None if no model has been selected.
     """
     prov = (provider or "openrouter").lower().strip()
+    norm_prov = _norm_provider_alias(prov)
 
     if override_model and str(override_model).strip():
         return str(override_model).strip()
@@ -337,12 +358,14 @@ def get_runtime_model(
             return _RUNTIME_MODELS[prov]
 
     env_model = os.environ.get("STRIX_LLM", "").strip()
-    if env_model:
+    env_prov = _norm_provider_alias(os.environ.get("STRIX_LLM_PROVIDER", ""))
+    if env_model and (not env_prov or env_prov == norm_prov):
         return env_model
 
     cli_cfg = _read_strix_cli_config()
     cli_model = cli_cfg.get("STRIX_LLM", "").strip()
-    if cli_model:
+    cli_prov = _norm_provider_alias(cli_cfg.get("STRIX_LLM_PROVIDER", ""))
+    if cli_model and (not cli_prov or cli_prov == norm_prov):
         return cli_model
 
     return None

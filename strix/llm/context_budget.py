@@ -214,15 +214,23 @@ def resolve_and_record_model_context(
     if info.get("max_input_tokens", 0) > 0:
         return info["max_input_tokens"]
 
-    # 4. Probe remote endpoint /models if base URL available
-    cfg_base = api_base or (
-        settings.llm.api_base if settings and getattr(settings, "llm", None) else None
-    )
+    # 4. Probe remote endpoint /models if base URL available and not foreign to cloud route
+    llm_cfg = getattr(settings, "llm", None) if settings else None
+    cfg_base = api_base or (getattr(llm_cfg, "api_base", None) if llm_cfg else None)
     if not cfg_base:
         cfg_base = os.environ.get("OPENAI_BASE_URL") or os.environ.get("STRIX_LLM_API_BASE")
-    cfg_key = api_key or (
-        settings.llm.api_key if settings and getattr(settings, "llm", None) else None
-    )
+    low_m = (model or "").strip().lower()
+    is_native_cloud = low_m.startswith(("openrouter/", "groq/", "gemini/", "google/", "anthropic/"))
+    if cfg_base and is_native_cloud:
+        lb = cfg_base.lower()
+        if not (
+            (low_m.startswith("openrouter/") and "openrouter.ai" in lb)
+            or (low_m.startswith("groq/") and "groq.com" in lb)
+            or (low_m.startswith(("gemini/", "google/")) and "googleapis.com" in lb)
+            or (low_m.startswith("anthropic/") and "anthropic.com" in lb)
+        ):
+            cfg_base = None
+    cfg_key = api_key or (getattr(llm_cfg, "api_key", None) if llm_cfg else None)
     if not cfg_key:
         cfg_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_API_KEY")
 

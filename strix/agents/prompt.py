@@ -21,6 +21,20 @@ _PROMPT_DIRNAME = "prompts"
 CACHE_POINT = "<cache_point>"
 
 
+_BROWSER_SKILLS = frozenset(
+    {
+        "xss",
+        "csrf",
+        "browser_security",
+        "business_logic",
+        "asset_discovery",
+        "agent_browser",
+        "client_js",
+        "dom_xss",
+    }
+)
+
+
 def _resolve_skills(
     *,
     requested: list[str] | None,
@@ -28,38 +42,36 @@ def _resolve_skills(
     is_whitebox: bool = False,
     is_root: bool = False,
     is_diff_scoped: bool = False,
+    resource_efficient: bool = False,
 ) -> list[str]:
     """Build the deduped, ordered skills list for the prompt render.
 
-    Order:
-
-    1. Whatever the caller asked for, in order.
-    2. ``scan_modes/<mode>`` (always), plus ``scan_modes/diff`` when the
-       run is scoped to a change set — diff scope overlays the depth
-       mode rather than replacing it.
-    3. ``tooling/agent_browser`` (always — every agent has shell + the
-       agent-browser CLI).
-    4. ``tooling/python`` (always — Python runs through ``exec_command``;
-       sandbox scripts can import ``caido_api`` for Caido automation).
-    5. ``analysis/counterevidence`` and ``analysis/severity_calibration``
-       (always — closure discipline and severity rubric apply to every
-       agent that can open or close a candidate, or file a report).
-    6. ``coordination/root_agent`` for the root agent only — orchestration
-       guidance for delegating to specialist subagents.
-    7. Whitebox-specific skills if applicable, including
-       ``analysis/fix_verification`` (only whitebox agents can attach an
-       applyable ``fix_after``) and ``analysis/source_aware_discovery``.
+    In ``resource_efficient`` mode, only task-relevant skills are inlined into
+    every turn; general reference packs (``agent_browser``, ``python``,
+    ``severity_calibration``, ``counterevidence``) stay discoverable on demand
+    via ``load_skill`` unless explicitly requested or browser-oriented.
     """
-    ordered: list[str] = list(requested or [])
+    req_list = list(requested or [])
+    ordered: list[str] = list(req_list)
     ordered.append(f"scan_modes/{scan_mode}")
     if is_diff_scoped:
         ordered.append("scan_modes/diff")
-    ordered.append("tooling/agent_browser")
-    ordered.append("tooling/python")
-    ordered.append("analysis/counterevidence")
-    ordered.append("analysis/severity_calibration")
     if is_root:
-        ordered.append("coordination/root_agent")
+        if resource_efficient:
+            ordered.append("coordination/root_agent")
+        else:
+            ordered.append("analysis/counterevidence")
+            ordered.append("analysis/severity_calibration")
+            ordered.append("coordination/root_agent")
+    elif resource_efficient:
+        req_bare = {s.split("/")[-1].lower() for s in req_list if s}
+        if req_bare & _BROWSER_SKILLS:
+            ordered.append("tooling/agent_browser")
+    else:
+        ordered.append("tooling/agent_browser")
+        ordered.append("tooling/python")
+        ordered.append("analysis/counterevidence")
+        ordered.append("analysis/severity_calibration")
     if is_whitebox:
         ordered.append("coordination/source_aware_whitebox")
         ordered.append("custom/source_aware_sast")
@@ -89,6 +101,7 @@ def render_system_prompt(
     supports_images: bool = True,
     report_tool: str = "create_vulnerability_report",
     coverage_tools: bool = True,
+    resource_efficient: bool = False,
 ) -> str:
     """Render the system prompt. Returns empty string on template failure.
 
@@ -114,6 +127,7 @@ def render_system_prompt(
                 is_whitebox=is_whitebox,
                 is_root=is_root,
                 is_diff_scoped=is_diff_scoped,
+                resource_efficient=resource_efficient,
             )
         }
         skills_to_load = _resolve_skills(
@@ -122,6 +136,7 @@ def render_system_prompt(
             is_whitebox=is_whitebox,
             is_root=is_root,
             is_diff_scoped=is_diff_scoped,
+            resource_efficient=resource_efficient,
         )
         skill_content = load_skills(
             skills_to_load, supports_images=supports_images, coverage_tools=coverage_tools
@@ -137,6 +152,9 @@ def render_system_prompt(
             interactive=interactive,
             parallel_tool_calls=parallel_tool_calls,
             is_root=is_root,
+            is_whitebox=is_whitebox,
+            supports_images=supports_images,
+            resource_efficient=resource_efficient,
             system_prompt_context=system_prompt_context or {},
             include_scope=include_scope,
             report_tool=report_tool,
